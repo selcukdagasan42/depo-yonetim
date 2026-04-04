@@ -9,7 +9,6 @@ from openpyxl import Workbook
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'gizli-anahtar-degistir')
 
-# Şifre 1515 olarak ayarlandı
 ADMIN_PASSWORD = '1515'
 
 def login_required(f):
@@ -23,7 +22,6 @@ def login_required(f):
 def init_db():
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    # Ürün tablosu (marka eklendi, giriş fiyatı ve marj kaldırıldı)
     c.execute('''CREATE TABLE IF NOT EXISTS products (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
@@ -31,7 +29,6 @@ def init_db():
         selling_price REAL NOT NULL,
         stock INTEGER DEFAULT 0
     )''')
-    # Satış tablosu
     c.execute('''CREATE TABLE IF NOT EXISTS sales (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         product_id INTEGER NOT NULL,
@@ -40,7 +37,6 @@ def init_db():
         sale_date TEXT NOT NULL,
         canceled INTEGER DEFAULT 0
     )''')
-    # Fatura tablosu
     c.execute('''CREATE TABLE IF NOT EXISTS invoices (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         invoice_no TEXT NOT NULL UNIQUE,
@@ -53,22 +49,19 @@ def init_db():
         total_amount REAL NOT NULL,
         created_at TEXT NOT NULL
     )''')
-    # Fatura kalemleri tablosu
     c.execute('''CREATE TABLE IF NOT EXISTS invoice_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         invoice_id INTEGER NOT NULL,
         product_id INTEGER NOT NULL,
         quantity INTEGER NOT NULL,
         unit_price REAL NOT NULL,
-        total_price REAL NOT NULL,
-        FOREIGN KEY (invoice_id) REFERENCES invoices (id)
+        total_price REAL NOT NULL
     )''')
     conn.commit()
     conn.close()
 
 init_db()
 
-# Login sayfası
 LOGIN_HTML = '''
 <!DOCTYPE html>
 <html>
@@ -117,7 +110,6 @@ def logout():
 def index():
     return render_template_string(MAIN_HTML)
 
-# Ana HTML (tüm özellikler, marka, arama, fatura)
 MAIN_HTML = '''
 <!DOCTYPE html>
 <html lang="tr">
@@ -136,7 +128,7 @@ MAIN_HTML = '''
         .tab-btn.active { color: #3b82f6; border-bottom: 2px solid #3b82f6; margin-bottom: -2px; }
         .tab-content { display: none; }
         .tab-content.active { display: block; }
-        form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+        .form-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 12px; }
         .form-group { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 120px; }
         .form-group label { font-size: 0.8rem; font-weight: 600; color: #475569; }
         input, select, button { padding: 10px 16px; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 1rem; }
@@ -157,14 +149,17 @@ MAIN_HTML = '''
         .modal { display: none; position: fixed; top:0; left:0; width:100%; height:100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; }
         .modal-content { background: white; padding: 30px; border-radius: 24px; width: 90%; max-width: 600px; }
         .close { float: right; font-size: 28px; cursor: pointer; }
-        .report-box { background: #f8fafc; padding: 16px; border-radius: 12px; margin-bottom: 20px; display: inline-block; width: 100%; }
+        .report-box { background: #f8fafc; padding: 16px; border-radius: 12px; margin-bottom: 20px; }
         .report-stats { display: flex; gap: 20px; flex-wrap: wrap; }
         .stat-card { background: white; padding: 12px 20px; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
         .filter-bar { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; align-items: flex-end; }
-        .invoice-items-table { margin-top: 20px; }
-        .remove-item { background: #ef4444; padding: 4px 8px; font-size: 0.8rem; }
         .search-box { margin-bottom: 16px; }
         .search-box input { width: 100%; max-width: 300px; }
+        .invoice-detail-row td { padding: 0; background: #f8fafc; }
+        .invoice-detail-content { padding: 16px; background: #f1f5f9; border-radius: 8px; margin: 8px; }
+        .invoice-items-table { width: 100%; border-collapse: collapse; }
+        .invoice-items-table th, .invoice-items-table td { padding: 8px; border-bottom: 1px solid #cbd5e1; background: white; }
+        .btn-sm { padding: 4px 8px; font-size: 0.8rem; }
         @media (max-width:700px){ th,td { font-size: 0.8rem; padding: 8px; } }
     </style>
 </head>
@@ -226,13 +221,14 @@ MAIN_HTML = '''
                     <input type="date" id="customDate">
                 </div>
                 <button id="applyFilterBtn" class="refresh-btn">Filtrele</button>
+                <button id="exportSalesExcelBtn" class="btn-excel">📎 Satışları Excel İndir</button>
             </div>
             <div style="overflow-x: auto;">
                 <table>
                     <thead>
                         <tr><th>ID</th><th>Ürün</th><th>Adet</th><th>Birim Fiyat</th><th>Toplam Fiyat</th><th>Tarih</th><th>İşlem</th></tr>
                     </thead>
-                    <tbody id="salesList"><tr><td colspan="7">Yükleniyor...</tr>?</tbody>
+                    <tbody id="salesList"><tr><td colspan="7">Yükleniyor...</td>?</tbody>
                 </table>
             </div>
         </div>
@@ -265,13 +261,16 @@ MAIN_HTML = '''
 
         <div class="card">
             <h2>📋 Ürün Listesi (Stok Uyarısı: < 20)</h2>
+            <div class="search-box">
+                <input type="text" id="productListSearch" placeholder="Ürün adı veya marka ile ara...">
+            </div>
             <button class="refresh-btn" id="refreshProductsBtn">🔄 Yenile</button>
             <div style="overflow-x: auto;">
                 <table>
                     <thead>
                         <tr><th>ID</th><th>Ürün Adı</th><th>Marka</th><th>Satış Fiyatı</th><th>Stok</th><th>İşlemler</th></tr>
                     </thead>
-                    <tbody id="productList"><tr><td colspan="6">Yükleniyor...</tr>?</tbody>
+                    <tbody id="productList"><tr><td colspan="6">Yükleniyor...</td>?</tbody>
                 </table>
             </div>
         </div>
@@ -282,38 +281,44 @@ MAIN_HTML = '''
         <div class="card">
             <h2>🧾 Yeni Fatura Kes</h2>
             <form id="invoiceForm">
-                <div class="form-group">
-                    <label>Fatura No</label>
-                    <input type="text" id="invoiceNo" placeholder="Otomatik" readonly style="background:#f1f5f9;">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Fatura No</label>
+                        <input type="text" id="invoiceNo" placeholder="Otomatik" readonly style="background:#f1f5f9;">
+                    </div>
+                    <div class="form-group">
+                        <label>TC Kimlik No</label>
+                        <input type="text" id="tcNo" placeholder="TC Kimlik No" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Tarih</label>
+                        <input type="date" id="invoiceDate" required>
+                    </div>
                 </div>
-                <div class="form-group">
-                    <label>TC Kimlik No</label>
-                    <input type="text" id="tcNo" placeholder="TC Kimlik No" required>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>İl</label>
+                        <input type="text" id="city" placeholder="İl" required>
+                    </div>
+                    <div class="form-group">
+                        <label>İlçe</label>
+                        <input type="text" id="district" placeholder="İlçe" required>
+                    </div>
                 </div>
-                <div class="form-group">
-                    <label>Tarih</label>
-                    <input type="date" id="invoiceDate" required>
-                </div>
-                <div class="form-group">
-                    <label>İl</label>
-                    <input type="text" id="city" placeholder="İl" required>
-                </div>
-                <div class="form-group">
-                    <label>İlçe</label>
-                    <input type="text" id="district" placeholder="İlçe" required>
-                </div>
-                <div class="form-group">
-                    <label>Ödeme Şekli</label>
-                    <select id="paymentType" required>
-                        <option value="">Seçin</option>
-                        <option value="Nakit">Nakit</option>
-                        <option value="Kart">Kart</option>
-                        <option value="Havale">Havale</option>
-                    </select>
-                </div>
-                <div class="form-group" id="bankDiv" style="display:none;">
-                    <label>Banka Adı</label>
-                    <input type="text" id="bankName" placeholder="Banka Adı">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Ödeme Şekli</label>
+                        <select id="paymentType" required>
+                            <option value="">Seçin</option>
+                            <option value="Nakit">Nakit</option>
+                            <option value="Kart">Kart</option>
+                            <option value="Havale">Havale</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Banka Adı</label>
+                        <input type="text" id="bankName" placeholder="Banka Adı (varsa)">
+                    </div>
                 </div>
             </form>
             <h3>Ürünler</h3>
@@ -347,9 +352,9 @@ MAIN_HTML = '''
             <div style="overflow-x: auto;">
                 <table>
                     <thead>
-                        <tr><th>ID</th><th>Fatura No</th><th>TC No</th><th>Tarih</th><th>İl/İlçe</th><th>Ödeme</th><th>Toplam</th><th>İşlem</th></tr>
+                        <tr><th>ID</th><th>Fatura No</th><th>TC No</th><th>Tarih</th><th>İl/İlçe</th><th>Ödeme (Banka)</th><th>Toplam</th><th></th></tr>
                     </thead>
-                    <tbody id="invoicesList"><tr><td colspan="8">Yükleniyor...</tr>?</tbody>
+                    <tbody id="invoicesList"><tr><td colspan="8">Yükleniyor...</td>?</tbody>
                 </table>
             </div>
         </div>
@@ -408,7 +413,7 @@ MAIN_HTML = '''
     let currentProducts = [];
     let currentSales = [];
     let currentInvoices = [];
-    let invoiceItems = []; // { product_id, name, brand, quantity, unit_price, total }
+    let invoiceItems = [];
     let currentFilter = 'today';
     let customDate = '';
 
@@ -427,18 +432,29 @@ MAIN_HTML = '''
         });
     });
 
-    // Ürün arama (satış sayfası)
+    // Depo listesi arama
+    document.getElementById('productListSearch')?.addEventListener('input', (e) => {
+        filterProductList(e.target.value);
+    });
+    function filterProductList(term) {
+        const rows = document.querySelectorAll('#productList tr');
+        term = term.toLowerCase();
+        rows.forEach(row => {
+            const text = row.innerText.toLowerCase();
+            row.style.display = text.includes(term) ? '' : 'none';
+        });
+    }
+
+    // Satış sayfası arama
     document.getElementById('productSearch').addEventListener('input', (e) => {
         const term = e.target.value.toLowerCase();
         const options = document.getElementById('productSelect').options;
         for (let opt of options) {
             if (opt.value === '') continue;
-            const text = opt.textContent.toLowerCase();
-            opt.style.display = text.includes(term) ? '' : 'none';
+            opt.style.display = opt.textContent.toLowerCase().includes(term) ? '' : 'none';
         }
     });
 
-    // Ürünleri yükleme (marka dahil)
     async function loadProducts() {
         const res = await fetch(API_PRODUCTS);
         currentProducts = await res.json();
@@ -448,7 +464,7 @@ MAIN_HTML = '''
 
     function renderProductTable() {
         const tbody = document.getElementById('productList');
-        if(!currentProducts.length) { tbody.innerHTML='<tr><td colspan="6">Henüz ürün yok</td></tr>'; return; }
+        if(!currentProducts.length) { tbody.innerHTML='<tr><td colspan="6">Henüz ürün yok</td>?</tbody>'; return; }
         tbody.innerHTML = currentProducts.map(p => {
             const warn = p.stock < 20 ? 'stock-warning' : '';
             return `
@@ -469,7 +485,6 @@ MAIN_HTML = '''
     }
 
     function updateProductSelects() {
-        // Satış seçimi
         const select = document.getElementById('productSelect');
         select.innerHTML = '<option value="">-- Ürün Seçin --</option>';
         currentProducts.forEach(p => {
@@ -479,7 +494,6 @@ MAIN_HTML = '''
             option.dataset.price = p.selling_price;
             select.appendChild(option);
         });
-        // Fatura ürün seçimi
         const invSelect = document.getElementById('invoiceProductSelect');
         invSelect.innerHTML = '<option value="">-- Ürün Seç --</option>';
         currentProducts.forEach(p => {
@@ -491,7 +505,7 @@ MAIN_HTML = '''
         });
     }
 
-    // Satış işlemleri
+    // Satış
     document.getElementById('productSelect').addEventListener('change', (e) => {
         const selected = e.target.options[e.target.selectedIndex];
         if (selected && selected.dataset.price) {
@@ -553,7 +567,7 @@ MAIN_HTML = '''
 
     function renderSalesTable(sales) {
         const tbody = document.getElementById('salesList');
-        if(!sales.length) { tbody.innerHTML='<tr><td colspan="7">Satış yok</td></tr>'; return; }
+        if(!sales.length) { tbody.innerHTML='<td><td colspan="7">Satış yok</td>?</tbody>'; return; }
         tbody.innerHTML = sales.map(s => {
             const total = s.quantity * s.selling_price;
             return `
@@ -583,7 +597,7 @@ MAIN_HTML = '''
         }
     }
 
-    // Ürün ekleme/düzenleme (marka, sadece satış fiyatı)
+    // Ürün işlemleri
     document.getElementById('productForm').onsubmit = async (e) => {
         e.preventDefault();
         const name = document.getElementById('name').value.trim();
@@ -638,44 +652,7 @@ MAIN_HTML = '''
     };
 
     // Fatura işlemleri
-    async function loadInvoices() {
-        const res = await fetch(API_INVOICES);
-        currentInvoices = await res.json();
-        renderInvoicesTable();
-    }
-
-    function renderInvoicesTable() {
-        const tbody = document.getElementById('invoicesList');
-        if(!currentInvoices.length) { tbody.innerHTML='<tr><td colspan="8">Fatura yok</td></tr>'; return; }
-        tbody.innerHTML = currentInvoices.map(inv => `
-            <tr>
-                <td>${inv.id}</td>
-                <td>${escapeHtml(inv.invoice_no)}</td>
-                <td>${escapeHtml(inv.tc_no)}</td>
-                <td>${inv.date}</td>
-                <td>${escapeHtml(inv.city)}/${escapeHtml(inv.district)}</td>
-                <td>${escapeHtml(inv.payment_type)} ${inv.bank_name ? '('+inv.bank_name+')' : ''}</td>
-                <td>${Number(inv.total_amount).toFixed(2)} TL</td>
-                <td><button class="view-invoice-btn" data-id="${inv.id}">Detay</button></td>
-            </tr>
-        `).join('');
-        document.querySelectorAll('.view-invoice-btn').forEach(btn => btn.onclick = () => viewInvoiceDetail(parseInt(btn.dataset.id)));
-    }
-
-    async function viewInvoiceDetail(id) {
-        const res = await fetch(`${API_INVOICES}/${id}`);
-        const data = await res.json();
-        let msg = `Fatura No: ${data.invoice.invoice_no}\\nTC: ${data.invoice.tc_no}\\nTarih: ${data.invoice.date}\\nAdres: ${data.invoice.city}/${data.invoice.district}\\nÖdeme: ${data.invoice.payment_type} ${data.invoice.bank_name || ''}\\n\\nÜrünler:\\n`;
-        data.items.forEach(item => {
-            msg += `${item.product_name} (${item.brand}) - ${item.quantity} adet x ${item.unit_price} TL = ${item.total_price} TL\\n`;
-        });
-        msg += `\\nToplam: ${data.invoice.total_amount} TL`;
-        alert(msg);
-    }
-
-    // Fatura formu
     document.getElementById('invoiceDate').valueAsDate = new Date();
-    // Otomatik fatura no oluştur
     async function generateInvoiceNo() {
         const res = await fetch(API_INVOICES);
         const invoices = await res.json();
@@ -688,13 +665,6 @@ MAIN_HTML = '''
     }
     generateInvoiceNo();
 
-    document.getElementById('paymentType').addEventListener('change', (e) => {
-        const bankDiv = document.getElementById('bankDiv');
-        if(e.target.value === 'Havale') bankDiv.style.display = 'flex';
-        else bankDiv.style.display = 'none';
-    });
-
-    // Fatura ürün arama
     document.getElementById('invoiceProductSearch').addEventListener('input', (e) => {
         const term = e.target.value.toLowerCase();
         const select = document.getElementById('invoiceProductSelect');
@@ -713,10 +683,7 @@ MAIN_HTML = '''
         }
         const product = currentProducts.find(p => p.id == productId);
         if (!product) return;
-        if (product.stock < quantity) {
-            alert(`Yetersiz stok! Mevcut: ${product.stock}`);
-            return;
-        }
+        // Fatura stok düşmeyecek, sadece kontrol yapmıyoruz
         const unitPrice = product.selling_price;
         const total = unitPrice * quantity;
         invoiceItems.push({
@@ -735,7 +702,7 @@ MAIN_HTML = '''
     function renderInvoiceItems() {
         const tbody = document.getElementById('invoiceItemsList');
         if (!invoiceItems.length) {
-            tbody.innerHTML = '<tr><td colspan="6">Henüz ürün eklenmedi</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="6">Henüz ürün eklenmedi</td>?</tbody>';
             document.getElementById('invoiceTotal').innerText = '0.00 TL';
             return;
         }
@@ -746,7 +713,7 @@ MAIN_HTML = '''
                 <td>${item.quantity}</td>
                 <td>${item.unit_price.toFixed(2)} TL</td>
                 <td>${item.total.toFixed(2)} TL</td>
-                <td><button type="button" class="remove-item" data-idx="${idx}">Sil</button></td>
+                <td><button type="button" class="remove-item btn-sm" data-idx="${idx}">Sil</button></td>
             </tr>
         `).join('');
         const total = invoiceItems.reduce((sum, i) => sum + i.total, 0);
@@ -774,10 +741,6 @@ MAIN_HTML = '''
             alert('Lütfen tüm fatura bilgilerini doldurun');
             return;
         }
-        if (paymentType === 'Havale' && !bankName) {
-            alert('Havale ödeme şeklinde banka adı zorunludur');
-            return;
-        }
         if (invoiceItems.length === 0) {
             alert('En az bir ürün ekleyin');
             return;
@@ -799,15 +762,14 @@ MAIN_HTML = '''
             })
         });
         if (res.ok) {
-            alert('Fatura başarıyla kaydedildi, stoklar güncellendi.');
+            alert('Fatura başarıyla kaydedildi (stok düşülmedi).');
             invoiceItems = [];
             renderInvoiceItems();
             document.getElementById('invoiceForm').reset();
             document.getElementById('invoiceDate').valueAsDate = new Date();
             document.getElementById('paymentType').value = '';
-            document.getElementById('bankDiv').style.display = 'none';
+            document.getElementById('bankName').value = '';
             await generateInvoiceNo();
-            await loadProducts();
             await loadInvoices();
         } else {
             const err = await res.json();
@@ -815,10 +777,73 @@ MAIN_HTML = '''
         }
     });
 
-    // Fatura Excel indir
-    document.getElementById('exportInvoicesExcelBtn').addEventListener('click', () => {
-        window.location.href = '/export/invoices/excel';
-    });
+    async function loadInvoices() {
+        const res = await fetch(API_INVOICES);
+        currentInvoices = await res.json();
+        renderInvoicesTable();
+    }
+
+    function renderInvoicesTable() {
+        const tbody = document.getElementById('invoicesList');
+        if(!currentInvoices.length) { tbody.innerHTML='<tr><td colspan="8">Fatura yok</td>?</tbody>'; return; }
+        tbody.innerHTML = currentInvoices.map(inv => {
+            const paymentDisplay = inv.bank_name ? `${inv.payment_type} (${inv.bank_name})` : inv.payment_type;
+            return `
+            <tr>
+                <td>${inv.id}</td>
+                <td>${escapeHtml(inv.invoice_no)}</td>
+                <td>${escapeHtml(inv.tc_no)}</td>
+                <td>${inv.date}</td>
+                <td>${escapeHtml(inv.city)}/${escapeHtml(inv.district)}</td>
+                <td>${escapeHtml(paymentDisplay)}</td>
+                <td>${Number(inv.total_amount).toFixed(2)} TL</td>
+                <td><button class="view-invoice-btn btn-sm" data-id="${inv.id}">Ürünleri Göster</button></td>
+            </tr>`;
+        }).join('');
+        document.querySelectorAll('.view-invoice-btn').forEach(btn => btn.onclick = async (e) => {
+            const id = parseInt(btn.dataset.id);
+            await toggleInvoiceDetail(id, btn);
+        });
+    }
+
+    async function toggleInvoiceDetail(id, btn) {
+        const row = btn.closest('tr');
+        const nextRow = row.nextElementSibling;
+        if (nextRow && nextRow.classList.contains('invoice-detail-row')) {
+            nextRow.remove();
+            return;
+        }
+        const res = await fetch(`${API_INVOICES}/${id}`);
+        const data = await res.json();
+        const items = data.items;
+        if (!items.length) {
+            alert('Ürün bulunamadı');
+            return;
+        }
+        const detailHtml = `
+            <tr class="invoice-detail-row">
+                <td colspan="8">
+                    <div class="invoice-detail-content">
+                        <table class="invoice-items-table">
+                            <thead><tr><th>Ürün Adı</th><th>Marka</th><th>Adet</th><th>Birim Fiyat</th><th>Toplam</th></tr></thead>
+                            <tbody>
+                                ${items.map(item => `
+                                    <tr>
+                                        <td>${escapeHtml(item.product_name)}</td>
+                                        <td>${escapeHtml(item.brand)}</td>
+                                        <td>${item.quantity}</td>
+                                        <td>${Number(item.unit_price).toFixed(2)} TL</td>
+                                        <td>${Number(item.total_price).toFixed(2)} TL</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </td>
+            </tr>
+        `;
+        row.insertAdjacentHTML('afterend', detailHtml);
+    }
 
     async function loadReports() {
         const res = await fetch(API_REPORTS);
@@ -834,6 +859,14 @@ MAIN_HTML = '''
             <div class="stat-card">💰 Ciro: ${weekly.total_revenue.toFixed(2)} TL</div>
         `;
     }
+
+    // Excel export
+    document.getElementById('exportSalesExcelBtn').addEventListener('click', () => {
+        window.location.href = '/export/sales/excel';
+    });
+    document.getElementById('exportInvoicesExcelBtn').addEventListener('click', () => {
+        window.location.href = '/export/invoices/excel';
+    });
 
     // Filtreleme
     document.getElementById('dayFilter').addEventListener('change', (e) => {
@@ -866,7 +899,6 @@ MAIN_HTML = '''
     document.getElementById('refreshReportsBtn').onclick = loadReports;
     document.getElementById('refreshInvoicesBtn').onclick = loadInvoices;
 
-    // İlk yüklemeler
     loadProducts();
     loadSales();
     loadInvoices();
@@ -876,7 +908,7 @@ MAIN_HTML = '''
 </html>
 '''
 
-# API: Ürünler (marka, giriş fiyatı ve marj yok)
+# API: Ürünler
 @app.route('/api/products', methods=['GET'])
 @login_required
 def get_products():
@@ -984,7 +1016,7 @@ def cancel_sale(sale_id):
     conn.close()
     return jsonify({'status': 'ok'})
 
-# Raporlar (kar olmadan sadece ciro)
+# Raporlar
 @app.route('/api/reports', methods=['GET'])
 @login_required
 def get_reports():
@@ -1007,13 +1039,12 @@ def get_reports():
     ''', (week_ago,))
     weekly = c.fetchone()
     conn.close()
-
     return jsonify({
         'daily': {'total_quantity': daily[0], 'total_revenue': daily[1]},
         'weekly': {'total_quantity': weekly[0], 'total_revenue': weekly[1]}
     })
 
-# Fatura API'leri
+# Fatura API
 @app.route('/api/invoices', methods=['GET'])
 @login_required
 def get_invoices():
@@ -1044,7 +1075,7 @@ def get_invoice_detail(invoice_id):
     conn.close()
     return jsonify({
         'invoice': {'id': inv[0], 'invoice_no': inv[1], 'tc_no': inv[2], 'date': inv[3], 'city': inv[4], 'district': inv[5], 'payment_type': inv[6], 'bank_name': inv[7], 'total_amount': inv[8]},
-        'items': [{'product_name': i[5], 'brand': i[6], 'quantity': i[3], 'unit_price': i[4], 'total_price': i[5]} for i in items]  # düzeltilecek
+        'items': [{'product_name': i[5], 'brand': i[6], 'quantity': i[3], 'unit_price': i[4], 'total_price': i[5]} for i in items]
     })
 
 @app.route('/api/invoices', methods=['POST'])
@@ -1054,18 +1085,15 @@ def create_invoice():
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
     try:
-        # Faturayı ekle
         c.execute('''INSERT INTO invoices (invoice_no, tc_no, date, city, district, payment_type, bank_name, total_amount, created_at)
                      VALUES (?,?,?,?,?,?,?,?,?)''',
                   (data['invoice_no'], data['tc_no'], data['date'], data['city'], data['district'],
                    data['payment_type'], data['bank_name'], data['total_amount'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
         invoice_id = c.lastrowid
-        # Kalemleri ekle ve stok düş
         for item in data['items']:
             c.execute('INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, total_price) VALUES (?,?,?,?,?)',
                       (invoice_id, item['product_id'], item['quantity'], item['unit_price'], item['total']))
-            # Stok düş
-            c.execute('UPDATE products SET stock = stock - ? WHERE id=?', (item['quantity'], item['product_id']))
+            # Stok düşme yok - sadece fatura
         conn.commit()
         conn.close()
         return jsonify({'status': 'ok', 'invoice_id': invoice_id})
@@ -1074,7 +1102,33 @@ def create_invoice():
         conn.close()
         return jsonify({'error': str(e)}), 500
 
-# Excel export (faturalar)
+# Excel export: Satışlar
+@app.route('/export/sales/excel', methods=['GET'])
+@login_required
+def export_sales_excel():
+    conn = sqlite3.connect('depo.db')
+    c = conn.cursor()
+    c.execute('''
+        SELECT sales.id, products.name, sales.quantity, sales.selling_price, (sales.quantity * sales.selling_price), sales.sale_date
+        FROM sales
+        JOIN products ON sales.product_id = products.id
+        WHERE sales.canceled = 0
+        ORDER BY sales.id DESC
+    ''')
+    sales = c.fetchall()
+    conn.close()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Satışlar"
+    ws.append(['Satış ID', 'Ürün Adı', 'Adet', 'Birim Fiyat (TL)', 'Toplam Fiyat (TL)', 'Tarih'])
+    for s in sales:
+        ws.append([s[0], s[1], s[2], s[3], s[4], s[5]])
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return send_file(output, download_name='satislar.xlsx', as_attachment=True, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+# Excel export: Faturalar
 @app.route('/export/invoices/excel', methods=['GET'])
 @login_required
 def export_invoices_excel():
@@ -1085,10 +1139,10 @@ def export_invoices_excel():
     wb = Workbook()
     ws = wb.active
     ws.title = "Faturalar"
-    ws.append(['Fatura ID', 'Fatura No', 'TC Kimlik No', 'Tarih', 'İl', 'İlçe', 'Ödeme Şekli', 'Banka Adı', 'Toplam Tutar'])
+    ws.append(['Fatura ID', 'Fatura No', 'TC Kimlik No', 'Tarih', 'İl', 'İlçe', 'Ödeme Şekli', 'Banka Adı', 'Toplam Tutar (TL)'])
     for inv in invoices:
         ws.append(list(inv))
-    # Ayrıca fatura kalemlerini ayrı sayfaya ekleyelim
+    # Fatura kalemleri ayrı sayfa
     c.execute('''
         SELECT i.invoice_no, p.name, p.brand, ii.quantity, ii.unit_price, ii.total_price
         FROM invoice_items ii
@@ -1098,7 +1152,7 @@ def export_invoices_excel():
     ''')
     items = c.fetchall()
     ws_items = wb.create_sheet("Fatura Kalemleri")
-    ws_items.append(['Fatura No', 'Ürün Adı', 'Marka', 'Adet', 'Birim Fiyat', 'Toplam'])
+    ws_items.append(['Fatura No', 'Ürün Adı', 'Marka', 'Adet', 'Birim Fiyat (TL)', 'Toplam (TL)'])
     for it in items:
         ws_items.append(list(it))
     conn.close()
