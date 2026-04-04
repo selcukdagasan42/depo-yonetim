@@ -9,7 +9,7 @@ from openpyxl import Workbook
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'gizli-anahtar-degistir')
 
-# Şifre 1515
+# Şifre 1515 olarak ayarlandı
 ADMIN_PASSWORD = '1515'
 
 def login_required(f):
@@ -23,12 +23,11 @@ def login_required(f):
 def init_db():
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    # Ürün tablosu (marka eklendi, kar marjı yok)
+    # Ürün tablosu (marka eklendi, giriş fiyatı ve marj kaldırıldı)
     c.execute('''CREATE TABLE IF NOT EXISTS products (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         brand TEXT NOT NULL,
-        purchase_price REAL NOT NULL,
         selling_price REAL NOT NULL,
         stock INTEGER DEFAULT 0
     )''')
@@ -41,28 +40,35 @@ def init_db():
         sale_date TEXT NOT NULL,
         canceled INTEGER DEFAULT 0
     )''')
-    # Fatura tabloları
+    # Fatura tablosu
     c.execute('''CREATE TABLE IF NOT EXISTS invoices (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        invoice_no TEXT NOT NULL,
-        customer_name TEXT NOT NULL,
-        invoice_date TEXT NOT NULL,
-        total_amount REAL NOT NULL
+        invoice_no TEXT NOT NULL UNIQUE,
+        tc_no TEXT NOT NULL,
+        date TEXT NOT NULL,
+        city TEXT NOT NULL,
+        district TEXT NOT NULL,
+        payment_type TEXT NOT NULL,
+        bank_name TEXT,
+        total_amount REAL NOT NULL,
+        created_at TEXT NOT NULL
     )''')
+    # Fatura kalemleri tablosu
     c.execute('''CREATE TABLE IF NOT EXISTS invoice_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         invoice_id INTEGER NOT NULL,
-        product_name TEXT NOT NULL,
+        product_id INTEGER NOT NULL,
         quantity INTEGER NOT NULL,
         unit_price REAL NOT NULL,
-        total REAL NOT NULL
+        total_price REAL NOT NULL,
+        FOREIGN KEY (invoice_id) REFERENCES invoices (id)
     )''')
     conn.commit()
     conn.close()
 
 init_db()
 
-# Login sayfası (aynı, şifre 1515)
+# Login sayfası
 LOGIN_HTML = '''
 <!DOCTYPE html>
 <html>
@@ -111,14 +117,14 @@ def logout():
 def index():
     return render_template_string(MAIN_HTML)
 
-# Ana HTML (marka filtresi, ürün arama, fatura bölümü)
+# Ana HTML (tüm özellikler, marka, arama, fatura)
 MAIN_HTML = '''
 <!DOCTYPE html>
 <html lang="tr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Depo & Satış Yönetimi</title>
+    <title>Depo & Satış & Fatura Yönetimi</title>
     <style>
         * { box-sizing: border-box; font-family: system-ui, sans-serif; }
         body { background: #f1f5f9; margin: 0; padding: 20px; }
@@ -149,42 +155,46 @@ MAIN_HTML = '''
         .actions { display: flex; gap: 8px; flex-wrap: wrap; }
         .stock-warning { color: #ef4444; font-weight: bold; }
         .modal { display: none; position: fixed; top:0; left:0; width:100%; height:100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; }
-        .modal-content { background: white; padding: 30px; border-radius: 24px; width: 90%; max-width: 500px; }
+        .modal-content { background: white; padding: 30px; border-radius: 24px; width: 90%; max-width: 600px; }
         .close { float: right; font-size: 28px; cursor: pointer; }
         .report-box { background: #f8fafc; padding: 16px; border-radius: 12px; margin-bottom: 20px; display: inline-block; width: 100%; }
         .report-stats { display: flex; gap: 20px; flex-wrap: wrap; }
         .stat-card { background: white; padding: 12px 20px; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
         .filter-bar { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; align-items: flex-end; }
-        .search-box { position: relative; }
-        .search-results { position: absolute; background: white; border: 1px solid #cbd5e1; max-height: 200px; overflow-y: auto; width: 100%; z-index: 1000; }
-        .search-results div { padding: 8px; cursor: pointer; }
-        .search-results div:hover { background: #f1f5f9; }
+        .invoice-items-table { margin-top: 20px; }
+        .remove-item { background: #ef4444; padding: 4px 8px; font-size: 0.8rem; }
+        .search-box { margin-bottom: 16px; }
+        .search-box input { width: 100%; max-width: 300px; }
+        @media (max-width:700px){ th,td { font-size: 0.8rem; padding: 8px; } }
     </style>
 </head>
 <body>
 <div class="container">
     <div style="display: flex; justify-content: space-between; align-items: center;">
-        <h1>📦 Depo & Satış Yönetimi</h1>
+        <h1>📦 Depo & Satış & Fatura Yönetimi</h1>
         <a href="/logout" style="background:#ef4444; padding:8px 16px; color:white; text-decoration:none; border-radius:10px;">Çıkış</a>
     </div>
 
     <div class="tabs">
         <button class="tab-btn active" data-tab="sales">💰 Satış İşlemleri</button>
         <button class="tab-btn" data-tab="depot">📋 Depo Yönetimi</button>
-        <button class="tab-btn" data-tab="reports">📊 Raporlar</button>
         <button class="tab-btn" data-tab="invoices">🧾 Faturalar</button>
+        <button class="tab-btn" data-tab="reports">📊 Raporlar</button>
     </div>
 
     <!-- SATIŞ SEKMESİ -->
     <div id="sales-tab" class="tab-content active">
         <div class="card">
             <h2>🛒 Yeni Satış</h2>
+            <div class="search-box">
+                <input type="text" id="productSearch" placeholder="Ürün adı veya marka ile ara..." autocomplete="off">
+            </div>
             <form id="saleForm">
-                <div class="form-group search-box">
-                    <label>Ürün Ara</label>
-                    <input type="text" id="productSearch" placeholder="Ürün adı veya marka yazın" autocomplete="off">
-                    <div id="searchResults" class="search-results" style="display:none;"></div>
-                    <input type="hidden" id="selectedProductId">
+                <div class="form-group">
+                    <label>Ürün</label>
+                    <select id="productSelect" required size="5" style="height: auto;">
+                        <option value="">-- Ürün Seçin --</option>
+                    </select>
                 </div>
                 <div class="form-group">
                     <label>Adet</label>
@@ -192,7 +202,7 @@ MAIN_HTML = '''
                 </div>
                 <div class="form-group">
                     <label>Satış Fiyatı (TL)</label>
-                    <input type="number" id="salePrice" step="0.01" placeholder="Satış Fiyatı" required>
+                    <input type="number" id="salePrice" step="0.01" placeholder="Otomatik gelir" required>
                 </div>
                 <button type="submit" class="btn-success">💸 Satış Yap</button>
             </form>
@@ -200,7 +210,7 @@ MAIN_HTML = '''
         </div>
 
         <div class="card">
-            <h2>📜 Satış Geçmişi (Gün Filtresi)</h2>
+            <h2>📜 Satış Geçmişi</h2>
             <div class="filter-bar">
                 <div class="form-group">
                     <label>Gün Filtresi</label>
@@ -216,66 +226,130 @@ MAIN_HTML = '''
                     <input type="date" id="customDate">
                 </div>
                 <button id="applyFilterBtn" class="refresh-btn">Filtrele</button>
-                <button id="exportExcelBtn" class="btn-excel">📎 Excel İndir</button>
             </div>
             <div style="overflow-x: auto;">
                 <table>
                     <thead>
-                        <tr><th>ID</th><th>Ürün</th><th>Adet</th><th>Birim Fiyat</th><th>Toplam</th><th>Tarih</th><th>İşlem</th></tr>
+                        <tr><th>ID</th><th>Ürün</th><th>Adet</th><th>Birim Fiyat</th><th>Toplam Fiyat</th><th>Tarih</th><th>İşlem</th></tr>
                     </thead>
-                    <tbody id="salesList"><tr><td colspan="7">Yükleniyor...</td></tr></tbody>
+                    <tbody id="salesList"><tr><td colspan="7">Yükleniyor...</tr>?</tbody>
                 </table>
             </div>
         </div>
     </div>
 
-    <!-- DEPO SEKMESİ (marka eklendi, kar marjı yok) -->
+    <!-- DEPO SEKMESİ -->
     <div id="depot-tab" class="tab-content">
         <div class="card">
             <h2>📦 Ürün Ekle / Düzenle</h2>
             <form id="productForm">
                 <div class="form-group">
                     <label>Ürün Adı</label>
-                    <input type="text" id="name" required>
+                    <input type="text" id="name" placeholder="Ürün Adı" required>
                 </div>
                 <div class="form-group">
                     <label>Marka</label>
-                    <input type="text" id="brand" required>
-                </div>
-                <div class="form-group">
-                    <label>Giriş Fiyatı (TL)</label>
-                    <input type="number" id="purchasePrice" step="0.01" required>
+                    <input type="text" id="brand" placeholder="Marka" required>
                 </div>
                 <div class="form-group">
                     <label>Satış Fiyatı (TL)</label>
-                    <input type="number" id="sellingPrice" step="0.01" required>
+                    <input type="number" id="sellingPrice" step="0.01" placeholder="Satış Fiyatı" required>
                 </div>
                 <div class="form-group">
                     <label>Stok</label>
-                    <input type="number" id="stock" step="1" value="0">
+                    <input type="number" id="stock" step="1" placeholder="Stok">
                 </div>
                 <button type="submit">➕ Ürün Ekle/Güncelle</button>
             </form>
         </div>
 
         <div class="card">
-            <h2>📋 Ürün Listesi</h2>
-            <div class="filter-bar">
-                <div class="form-group">
-                    <label>Marka Filtresi</label>
-                    <select id="brandFilter">
-                        <option value="all">Tüm Markalar</option>
-                    </select>
-                </div>
-                <button id="applyBrandFilter" class="refresh-btn">Filtrele</button>
-                <button id="refreshProductsBtn" class="refresh-btn">🔄 Yenile</button>
-            </div>
+            <h2>📋 Ürün Listesi (Stok Uyarısı: < 20)</h2>
+            <button class="refresh-btn" id="refreshProductsBtn">🔄 Yenile</button>
             <div style="overflow-x: auto;">
                 <table>
                     <thead>
-                        <tr><th>ID</th><th>Ürün Adı</th><th>Marka</th><th>Giriş Fiyatı</th><th>Satış Fiyatı</th><th>Stok</th><th>İşlemler</th></tr>
+                        <tr><th>ID</th><th>Ürün Adı</th><th>Marka</th><th>Satış Fiyatı</th><th>Stok</th><th>İşlemler</th></tr>
                     </thead>
-                    <tbody id="productList"><td><td colspan="7">Yükleniyor...</td></tr></tbody>
+                    <tbody id="productList"><tr><td colspan="6">Yükleniyor...</tr>?</tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- FATURA SEKMESİ -->
+    <div id="invoices-tab" class="tab-content">
+        <div class="card">
+            <h2>🧾 Yeni Fatura Kes</h2>
+            <form id="invoiceForm">
+                <div class="form-group">
+                    <label>Fatura No</label>
+                    <input type="text" id="invoiceNo" placeholder="Otomatik" readonly style="background:#f1f5f9;">
+                </div>
+                <div class="form-group">
+                    <label>TC Kimlik No</label>
+                    <input type="text" id="tcNo" placeholder="TC Kimlik No" required>
+                </div>
+                <div class="form-group">
+                    <label>Tarih</label>
+                    <input type="date" id="invoiceDate" required>
+                </div>
+                <div class="form-group">
+                    <label>İl</label>
+                    <input type="text" id="city" placeholder="İl" required>
+                </div>
+                <div class="form-group">
+                    <label>İlçe</label>
+                    <input type="text" id="district" placeholder="İlçe" required>
+                </div>
+                <div class="form-group">
+                    <label>Ödeme Şekli</label>
+                    <select id="paymentType" required>
+                        <option value="">Seçin</option>
+                        <option value="Nakit">Nakit</option>
+                        <option value="Kart">Kart</option>
+                        <option value="Havale">Havale</option>
+                    </select>
+                </div>
+                <div class="form-group" id="bankDiv" style="display:none;">
+                    <label>Banka Adı</label>
+                    <input type="text" id="bankName" placeholder="Banka Adı">
+                </div>
+            </form>
+            <h3>Ürünler</h3>
+            <div class="search-box">
+                <input type="text" id="invoiceProductSearch" placeholder="Ürün adı veya marka ile ara...">
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
+                <select id="invoiceProductSelect">
+                    <option value="">-- Ürün Seç --</option>
+                </select>
+                <input type="number" id="invoiceQuantity" placeholder="Adet" min="1" style="width:100px;">
+                <button type="button" id="addInvoiceItemBtn" class="btn-success">➕ Ekle</button>
+            </div>
+            <table class="invoice-items-table">
+                <thead>
+                    <tr><th>Ürün</th><th>Marka</th><th>Adet</th><th>Birim Fiyat</th><th>Toplam</th><th></th></tr>
+                </thead>
+                <tbody id="invoiceItemsList"></tbody>
+                <tfoot>
+                    <tr><td colspan="4"><strong>Genel Toplam:</strong></td><td id="invoiceTotal">0.00 TL</td><td></td></tr>
+                </tfoot>
+            </table>
+            <button type="button" id="saveInvoiceBtn" class="btn-success">💾 Faturayı Kaydet</button>
+            <div id="invoiceMessage"></div>
+        </div>
+
+        <div class="card">
+            <h2>📜 Fatura Listesi</h2>
+            <button id="exportInvoicesExcelBtn" class="btn-excel">📎 Faturaları Excel İndir</button>
+            <button class="refresh-btn" id="refreshInvoicesBtn">🔄 Yenile</button>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr><th>ID</th><th>Fatura No</th><th>TC No</th><th>Tarih</th><th>İl/İlçe</th><th>Ödeme</th><th>Toplam</th><th>İşlem</th></tr>
+                    </thead>
+                    <tbody id="invoicesList"><tr><td colspan="8">Yükleniyor...</tr>?</tbody>
                 </table>
             </div>
         </div>
@@ -284,7 +358,7 @@ MAIN_HTML = '''
     <!-- RAPOR SEKMESİ -->
     <div id="reports-tab" class="tab-content">
         <div class="card">
-            <h2>📈 Günlük & Haftalık Raporlar</h2>
+            <h2>📈 Günlük & Haftalık Satış Raporları</h2>
             <div class="report-box">
                 <h3>📅 Bugünkü Satışlar</h3>
                 <div id="dailyReport" class="report-stats">Yükleniyor...</div>
@@ -296,54 +370,9 @@ MAIN_HTML = '''
             <button class="refresh-btn" id="refreshReportsBtn">🔄 Yenile</button>
         </div>
     </div>
-
-    <!-- FATURA SEKMESİ -->
-    <div id="invoices-tab" class="tab-content">
-        <div class="card">
-            <h2>🧾 Yeni Fatura Kes</h2>
-            <form id="invoiceForm">
-                <div class="form-group">
-                    <label>Müşteri Adı</label>
-                    <input type="text" id="customerName" required>
-                </div>
-                <div class="form-group">
-                    <label>Fatura Tarihi</label>
-                    <input type="date" id="invoiceDate" required>
-                </div>
-                <h3>Ürünler</h3>
-                <div id="invoiceItems">
-                    <div class="invoice-item" style="display:flex; gap:8px; margin-bottom:8px;">
-                        <select class="invoice-product" style="flex:2;" required>
-                            <option value="">Ürün Seç</option>
-                        </select>
-                        <input type="number" class="invoice-quantity" placeholder="Adet" style="flex:1;" required>
-                        <input type="number" class="invoice-price" placeholder="Fiyat" step="0.01" style="flex:1;" required>
-                        <button type="button" class="remove-item-btn" style="background:#ef4444;">Sil</button>
-                    </div>
-                </div>
-                <button type="button" id="addItemBtn" class="btn-success" style="margin-top:8px;">+ Ürün Ekle</button>
-                <div style="margin-top:16px;">
-                    <strong>Toplam Tutar: </strong><span id="invoiceTotal">0.00</span> TL
-                </div>
-                <button type="submit" style="margin-top:16px;">Fatura Kes</button>
-            </form>
-        </div>
-        <div class="card">
-            <h2>📑 Fatura Listesi</h2>
-            <button id="refreshInvoicesBtn" class="refresh-btn">🔄 Yenile</button>
-            <div style="overflow-x: auto;">
-                <table>
-                    <thead>
-                        <tr><th>Fatura No</th><th>Müşteri</th><th>Tarih</th><th>Toplam Tutar</th><th>İşlem</th></tr>
-                    </thead>
-                    <tbody id="invoicesList"><tr><td colspan="5">Yükleniyor...</td></tr></tbody>
-                </table>
-            </div>
-        </div>
-    </div>
 </div>
 
-<!-- Düzenleme Modalı (ürün) -->
+<!-- Düzenleme Modalı -->
 <div id="editModal" class="modal">
     <div class="modal-content">
         <span class="close">&times;</span>
@@ -357,10 +386,6 @@ MAIN_HTML = '''
             <div class="form-group">
                 <label>Marka</label>
                 <input type="text" id="editBrand" required>
-            </div>
-            <div class="form-group">
-                <label>Giriş Fiyatı (TL)</label>
-                <input type="number" id="editPurchasePrice" step="0.01" required>
             </div>
             <div class="form-group">
                 <label>Satış Fiyatı (TL)</label>
@@ -382,6 +407,8 @@ MAIN_HTML = '''
     const API_INVOICES = '/api/invoices';
     let currentProducts = [];
     let currentSales = [];
+    let currentInvoices = [];
+    let invoiceItems = []; // { product_id, name, brand, quantity, unit_price, total }
     let currentFilter = 'today';
     let customDate = '';
 
@@ -394,52 +421,419 @@ MAIN_HTML = '''
             document.querySelectorAll('.tab-content').forEach(tab => tab.classList.remove('active'));
             document.getElementById(`${tabId}-tab`).classList.add('active');
             if (tabId === 'sales') { loadProducts(); loadSales(); }
-            if (tabId === 'depot') { loadProducts(); loadBrandFilter(); }
+            if (tabId === 'depot') { loadProducts(); }
+            if (tabId === 'invoices') { loadProducts(); loadInvoices(); }
             if (tabId === 'reports') { loadReports(); }
-            if (tabId === 'invoices') { loadInvoices(); loadProductSelects(); }
         });
     });
 
-    // Ürün arama (satış sekmesi)
-    const searchInput = document.getElementById('productSearch');
-    const searchResultsDiv = document.getElementById('searchResults');
-    let searchTimeout;
-
-    searchInput.addEventListener('input', () => {
-        clearTimeout(searchTimeout);
-        searchTimeout = setTimeout(() => {
-            const term = searchInput.value.toLowerCase();
-            if (term.length < 2) {
-                searchResultsDiv.style.display = 'none';
-                return;
-            }
-            const filtered = currentProducts.filter(p => p.name.toLowerCase().includes(term) || p.brand.toLowerCase().includes(term));
-            if (filtered.length === 0) {
-                searchResultsDiv.style.display = 'none';
-                return;
-            }
-            searchResultsDiv.innerHTML = filtered.map(p => `<div data-id="${p.id}" data-price="${p.selling_price}">${p.brand} - ${p.name} (Stok:${p.stock}) - ${p.selling_price} TL</div>`).join('');
-            searchResultsDiv.style.display = 'block';
-            document.querySelectorAll('#searchResults div').forEach(div => {
-                div.addEventListener('click', () => {
-                    const id = div.dataset.id;
-                    const price = div.dataset.price;
-                    const product = currentProducts.find(p => p.id == id);
-                    if (product) {
-                        searchInput.value = `${product.brand} - ${product.name}`;
-                        document.getElementById('selectedProductId').value = id;
-                        document.getElementById('salePrice').value = product.selling_price;
-                        searchResultsDiv.style.display = 'none';
-                    }
-                });
-            });
-        }, 300);
-    });
-    document.addEventListener('click', (e) => {
-        if (!searchInput.contains(e.target) && !searchResultsDiv.contains(e.target)) {
-            searchResultsDiv.style.display = 'none';
+    // Ürün arama (satış sayfası)
+    document.getElementById('productSearch').addEventListener('input', (e) => {
+        const term = e.target.value.toLowerCase();
+        const options = document.getElementById('productSelect').options;
+        for (let opt of options) {
+            if (opt.value === '') continue;
+            const text = opt.textContent.toLowerCase();
+            opt.style.display = text.includes(term) ? '' : 'none';
         }
     });
+
+    // Ürünleri yükleme (marka dahil)
+    async function loadProducts() {
+        const res = await fetch(API_PRODUCTS);
+        currentProducts = await res.json();
+        renderProductTable();
+        updateProductSelects();
+    }
+
+    function renderProductTable() {
+        const tbody = document.getElementById('productList');
+        if(!currentProducts.length) { tbody.innerHTML='<tr><td colspan="6">Henüz ürün yok</td></tr>'; return; }
+        tbody.innerHTML = currentProducts.map(p => {
+            const warn = p.stock < 20 ? 'stock-warning' : '';
+            return `
+            <tr>
+                <td>${p.id}</td>
+                <td>${escapeHtml(p.name)}</td>
+                <td>${escapeHtml(p.brand)}</td>
+                <td>${Number(p.selling_price).toFixed(2)} TL</td>
+                <td class="${warn}">${p.stock}</td>
+                <td class="actions">
+                    <button class="edit-btn" data-id="${p.id}">Düzenle</button>
+                    <button class="delete-btn" data-id="${p.id}">Sil</button>
+                </td>
+            </tr>`;
+        }).join('');
+        document.querySelectorAll('.edit-btn').forEach(btn => btn.onclick = () => openEdit(parseInt(btn.dataset.id)));
+        document.querySelectorAll('.delete-btn').forEach(btn => btn.onclick = () => deleteProduct(parseInt(btn.dataset.id)));
+    }
+
+    function updateProductSelects() {
+        // Satış seçimi
+        const select = document.getElementById('productSelect');
+        select.innerHTML = '<option value="">-- Ürün Seçin --</option>';
+        currentProducts.forEach(p => {
+            const option = document.createElement('option');
+            option.value = p.id;
+            option.textContent = `${p.brand} ${p.name} (Stok:${p.stock}) - ${Number(p.selling_price).toFixed(2)} TL`;
+            option.dataset.price = p.selling_price;
+            select.appendChild(option);
+        });
+        // Fatura ürün seçimi
+        const invSelect = document.getElementById('invoiceProductSelect');
+        invSelect.innerHTML = '<option value="">-- Ürün Seç --</option>';
+        currentProducts.forEach(p => {
+            const option = document.createElement('option');
+            option.value = p.id;
+            option.textContent = `${p.brand} ${p.name} - ${Number(p.selling_price).toFixed(2)} TL`;
+            option.dataset.price = p.selling_price;
+            invSelect.appendChild(option);
+        });
+    }
+
+    // Satış işlemleri
+    document.getElementById('productSelect').addEventListener('change', (e) => {
+        const selected = e.target.options[e.target.selectedIndex];
+        if (selected && selected.dataset.price) {
+            document.getElementById('salePrice').value = parseFloat(selected.dataset.price).toFixed(2);
+        } else {
+            document.getElementById('salePrice').value = '';
+        }
+    });
+
+    document.getElementById('saleForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const productId = document.getElementById('productSelect').value;
+        const quantity = parseInt(document.getElementById('quantity').value);
+        const sellingPrice = parseFloat(document.getElementById('salePrice').value);
+        if(!productId || isNaN(quantity) || quantity<=0 || isNaN(sellingPrice)) {
+            alert('Eksik veya hatalı bilgi');
+            return;
+        }
+        const res = await fetch(API_SALES, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ product_id: parseInt(productId), quantity, selling_price: sellingPrice })
+        });
+        const data = await res.json();
+        if(res.ok) {
+            document.getElementById('saleMessage').innerHTML = '<span style="color:green;">✅ Satış başarılı!</span>';
+            document.getElementById('saleForm').reset();
+            document.getElementById('salePrice').value = '';
+            await loadProducts();
+            await loadSales();
+            await loadReports();
+            setTimeout(() => document.getElementById('saleMessage').innerHTML = '', 3000);
+        } else {
+            document.getElementById('saleMessage').innerHTML = `<span style="color:red;">❌ Hata: ${data.error}</span>`;
+        }
+    };
+
+    async function loadSales() {
+        const res = await fetch(API_SALES);
+        currentSales = await res.json();
+        filterSales();
+    }
+
+    function filterSales() {
+        let filtered = [...currentSales];
+        const today = new Date().toISOString().slice(0,10);
+        if (currentFilter === 'today') {
+            filtered = currentSales.filter(s => s.sale_date.slice(0,10) === today);
+        } else if (currentFilter === 'week') {
+            const weekAgo = new Date();
+            weekAgo.setDate(weekAgo.getDate() - 7);
+            const weekAgoStr = weekAgo.toISOString().slice(0,10);
+            filtered = currentSales.filter(s => s.sale_date.slice(0,10) >= weekAgoStr);
+        } else if (currentFilter === 'custom' && customDate) {
+            filtered = currentSales.filter(s => s.sale_date.slice(0,10) === customDate);
+        }
+        renderSalesTable(filtered);
+    }
+
+    function renderSalesTable(sales) {
+        const tbody = document.getElementById('salesList');
+        if(!sales.length) { tbody.innerHTML='<tr><td colspan="7">Satış yok</td></tr>'; return; }
+        tbody.innerHTML = sales.map(s => {
+            const total = s.quantity * s.selling_price;
+            return `
+            <tr>
+                <td>${s.id}</td>
+                <td>${escapeHtml(s.product_name)}</td>
+                <td>${s.quantity}</td>
+                <td>${Number(s.selling_price).toFixed(2)} TL</td>
+                <td>${total.toFixed(2)} TL</td>
+                <td>${s.sale_date}</td>
+                <td><button class="cancel-sale-btn btn-warning" data-id="${s.id}">İptal</button></td>
+            </tr>`;
+        }).join('');
+        document.querySelectorAll('.cancel-sale-btn').forEach(btn => btn.onclick = () => cancelSale(parseInt(btn.dataset.id)));
+    }
+
+    async function cancelSale(saleId) {
+        if(!confirm('Satış iptal edilecek, stok geri eklenecek. Devam?')) return;
+        const res = await fetch(`${API_SALES}/${saleId}/cancel`, { method: 'POST' });
+        if(res.ok) {
+            await loadProducts();
+            await loadSales();
+            await loadReports();
+            alert('Satış iptal edildi.');
+        } else {
+            alert('İptal başarısız.');
+        }
+    }
+
+    // Ürün ekleme/düzenleme (marka, sadece satış fiyatı)
+    document.getElementById('productForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const name = document.getElementById('name').value.trim();
+        const brand = document.getElementById('brand').value.trim();
+        const selling_price = parseFloat(document.getElementById('sellingPrice').value);
+        const stock = parseInt(document.getElementById('stock').value) || 0;
+        if(!name || !brand || isNaN(selling_price)) return alert('Ürün adı, marka ve satış fiyatı zorunlu');
+        await fetch(API_PRODUCTS, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, brand, selling_price, stock })
+        });
+        document.getElementById('productForm').reset();
+        await loadProducts();
+        await loadReports();
+    };
+
+    async function deleteProduct(id) {
+        if(!confirm('Ürün silinecek. Satış ve fatura kayıtları etkilenmez. Emin misiniz?')) return;
+        await fetch(`${API_PRODUCTS}/${id}`, { method: 'DELETE' });
+        await loadProducts();
+        await loadReports();
+    }
+
+    async function openEdit(id) {
+        const p = currentProducts.find(p => p.id === id);
+        if(!p) return;
+        document.getElementById('editId').value = p.id;
+        document.getElementById('editName').value = p.name;
+        document.getElementById('editBrand').value = p.brand;
+        document.getElementById('editSellingPrice').value = p.selling_price;
+        document.getElementById('editStock').value = p.stock;
+        document.getElementById('editModal').style.display = 'flex';
+    }
+
+    document.getElementById('editForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const id = parseInt(document.getElementById('editId').value);
+        const name = document.getElementById('editName').value.trim();
+        const brand = document.getElementById('editBrand').value.trim();
+        const selling_price = parseFloat(document.getElementById('editSellingPrice').value);
+        const stock = parseInt(document.getElementById('editStock').value) || 0;
+        if(!name || !brand || isNaN(selling_price)) return alert('Eksik bilgi');
+        await fetch(`${API_PRODUCTS}/${id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, brand, selling_price, stock })
+        });
+        document.getElementById('editModal').style.display = 'none';
+        await loadProducts();
+        await loadReports();
+    };
+
+    // Fatura işlemleri
+    async function loadInvoices() {
+        const res = await fetch(API_INVOICES);
+        currentInvoices = await res.json();
+        renderInvoicesTable();
+    }
+
+    function renderInvoicesTable() {
+        const tbody = document.getElementById('invoicesList');
+        if(!currentInvoices.length) { tbody.innerHTML='<tr><td colspan="8">Fatura yok</td></tr>'; return; }
+        tbody.innerHTML = currentInvoices.map(inv => `
+            <tr>
+                <td>${inv.id}</td>
+                <td>${escapeHtml(inv.invoice_no)}</td>
+                <td>${escapeHtml(inv.tc_no)}</td>
+                <td>${inv.date}</td>
+                <td>${escapeHtml(inv.city)}/${escapeHtml(inv.district)}</td>
+                <td>${escapeHtml(inv.payment_type)} ${inv.bank_name ? '('+inv.bank_name+')' : ''}</td>
+                <td>${Number(inv.total_amount).toFixed(2)} TL</td>
+                <td><button class="view-invoice-btn" data-id="${inv.id}">Detay</button></td>
+            </tr>
+        `).join('');
+        document.querySelectorAll('.view-invoice-btn').forEach(btn => btn.onclick = () => viewInvoiceDetail(parseInt(btn.dataset.id)));
+    }
+
+    async function viewInvoiceDetail(id) {
+        const res = await fetch(`${API_INVOICES}/${id}`);
+        const data = await res.json();
+        let msg = `Fatura No: ${data.invoice.invoice_no}\\nTC: ${data.invoice.tc_no}\\nTarih: ${data.invoice.date}\\nAdres: ${data.invoice.city}/${data.invoice.district}\\nÖdeme: ${data.invoice.payment_type} ${data.invoice.bank_name || ''}\\n\\nÜrünler:\\n`;
+        data.items.forEach(item => {
+            msg += `${item.product_name} (${item.brand}) - ${item.quantity} adet x ${item.unit_price} TL = ${item.total_price} TL\\n`;
+        });
+        msg += `\\nToplam: ${data.invoice.total_amount} TL`;
+        alert(msg);
+    }
+
+    // Fatura formu
+    document.getElementById('invoiceDate').valueAsDate = new Date();
+    // Otomatik fatura no oluştur
+    async function generateInvoiceNo() {
+        const res = await fetch(API_INVOICES);
+        const invoices = await res.json();
+        const maxNo = invoices.reduce((max, inv) => {
+            const num = parseInt(inv.invoice_no.replace('INV-', '')) || 0;
+            return Math.max(max, num);
+        }, 0);
+        const newNo = `INV-${(maxNo+1).toString().padStart(5,'0')}`;
+        document.getElementById('invoiceNo').value = newNo;
+    }
+    generateInvoiceNo();
+
+    document.getElementById('paymentType').addEventListener('change', (e) => {
+        const bankDiv = document.getElementById('bankDiv');
+        if(e.target.value === 'Havale') bankDiv.style.display = 'flex';
+        else bankDiv.style.display = 'none';
+    });
+
+    // Fatura ürün arama
+    document.getElementById('invoiceProductSearch').addEventListener('input', (e) => {
+        const term = e.target.value.toLowerCase();
+        const select = document.getElementById('invoiceProductSelect');
+        for (let opt of select.options) {
+            if (opt.value === '') continue;
+            opt.style.display = opt.textContent.toLowerCase().includes(term) ? '' : 'none';
+        }
+    });
+
+    document.getElementById('addInvoiceItemBtn').addEventListener('click', () => {
+        const productId = document.getElementById('invoiceProductSelect').value;
+        const quantity = parseInt(document.getElementById('invoiceQuantity').value);
+        if (!productId || isNaN(quantity) || quantity <= 0) {
+            alert('Ürün ve geçerli adet seçin');
+            return;
+        }
+        const product = currentProducts.find(p => p.id == productId);
+        if (!product) return;
+        if (product.stock < quantity) {
+            alert(`Yetersiz stok! Mevcut: ${product.stock}`);
+            return;
+        }
+        const unitPrice = product.selling_price;
+        const total = unitPrice * quantity;
+        invoiceItems.push({
+            product_id: product.id,
+            name: product.name,
+            brand: product.brand,
+            quantity: quantity,
+            unit_price: unitPrice,
+            total: total
+        });
+        renderInvoiceItems();
+        document.getElementById('invoiceProductSelect').value = '';
+        document.getElementById('invoiceQuantity').value = '';
+    });
+
+    function renderInvoiceItems() {
+        const tbody = document.getElementById('invoiceItemsList');
+        if (!invoiceItems.length) {
+            tbody.innerHTML = '<tr><td colspan="6">Henüz ürün eklenmedi</td></tr>';
+            document.getElementById('invoiceTotal').innerText = '0.00 TL';
+            return;
+        }
+        tbody.innerHTML = invoiceItems.map((item, idx) => `
+            <tr>
+                <td>${escapeHtml(item.name)}</td>
+                <td>${escapeHtml(item.brand)}</td>
+                <td>${item.quantity}</td>
+                <td>${item.unit_price.toFixed(2)} TL</td>
+                <td>${item.total.toFixed(2)} TL</td>
+                <td><button type="button" class="remove-item" data-idx="${idx}">Sil</button></td>
+            </tr>
+        `).join('');
+        const total = invoiceItems.reduce((sum, i) => sum + i.total, 0);
+        document.getElementById('invoiceTotal').innerText = total.toFixed(2) + ' TL';
+        document.querySelectorAll('.remove-item').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const idx = parseInt(btn.dataset.idx);
+                invoiceItems.splice(idx, 1);
+                renderInvoiceItems();
+            });
+        });
+    }
+
+    document.getElementById('saveInvoiceBtn').addEventListener('click', async () => {
+        const invoiceNo = document.getElementById('invoiceNo').value;
+        const tcNo = document.getElementById('tcNo').value.trim();
+        const date = document.getElementById('invoiceDate').value;
+        const city = document.getElementById('city').value.trim();
+        const district = document.getElementById('district').value.trim();
+        const paymentType = document.getElementById('paymentType').value;
+        const bankName = document.getElementById('bankName').value.trim();
+        const totalAmount = parseFloat(document.getElementById('invoiceTotal').innerText);
+
+        if (!invoiceNo || !tcNo || !date || !city || !district || !paymentType) {
+            alert('Lütfen tüm fatura bilgilerini doldurun');
+            return;
+        }
+        if (paymentType === 'Havale' && !bankName) {
+            alert('Havale ödeme şeklinde banka adı zorunludur');
+            return;
+        }
+        if (invoiceItems.length === 0) {
+            alert('En az bir ürün ekleyin');
+            return;
+        }
+
+        const res = await fetch(API_INVOICES, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                invoice_no: invoiceNo,
+                tc_no: tcNo,
+                date: date,
+                city: city,
+                district: district,
+                payment_type: paymentType,
+                bank_name: bankName || null,
+                total_amount: totalAmount,
+                items: invoiceItems
+            })
+        });
+        if (res.ok) {
+            alert('Fatura başarıyla kaydedildi, stoklar güncellendi.');
+            invoiceItems = [];
+            renderInvoiceItems();
+            document.getElementById('invoiceForm').reset();
+            document.getElementById('invoiceDate').valueAsDate = new Date();
+            document.getElementById('paymentType').value = '';
+            document.getElementById('bankDiv').style.display = 'none';
+            await generateInvoiceNo();
+            await loadProducts();
+            await loadInvoices();
+        } else {
+            const err = await res.json();
+            alert('Hata: ' + err.error);
+        }
+    });
+
+    // Fatura Excel indir
+    document.getElementById('exportInvoicesExcelBtn').addEventListener('click', () => {
+        window.location.href = '/export/invoices/excel';
+    });
+
+    async function loadReports() {
+        const res = await fetch(API_REPORTS);
+        const reports = await res.json();
+        const daily = reports.daily;
+        const weekly = reports.weekly;
+        document.getElementById('dailyReport').innerHTML = `
+            <div class="stat-card">📦 Toplam Satış Adedi: ${daily.total_quantity}</div>
+            <div class="stat-card">💰 Ciro: ${daily.total_revenue.toFixed(2)} TL</div>
+        `;
+        document.getElementById('weeklyReport').innerHTML = `
+            <div class="stat-card">📦 Toplam Satış Adedi: ${weekly.total_quantity}</div>
+            <div class="stat-card">💰 Ciro: ${weekly.total_revenue.toFixed(2)} TL</div>
+        `;
+    }
 
     // Filtreleme
     document.getElementById('dayFilter').addEventListener('change', (e) => {
@@ -464,355 +858,34 @@ MAIN_HTML = '''
         filterSales();
     });
 
-    function filterSales() {
-        let filtered = [...currentSales];
-        const today = new Date().toISOString().slice(0,10);
-        if (currentFilter === 'today') {
-            filtered = currentSales.filter(s => s.sale_date.slice(0,10) === today);
-        } else if (currentFilter === 'week') {
-            const weekAgo = new Date();
-            weekAgo.setDate(weekAgo.getDate() - 7);
-            const weekAgoStr = weekAgo.toISOString().slice(0,10);
-            filtered = currentSales.filter(s => s.sale_date.slice(0,10) >= weekAgoStr);
-        } else if (currentFilter === 'custom' && customDate) {
-            filtered = currentSales.filter(s => s.sale_date.slice(0,10) === customDate);
-        }
-        renderSalesTable(filtered);
-    }
-
-    function renderSalesTable(sales) {
-        const tbody = document.getElementById('salesList');
-        if(!sales.length) { tbody.innerHTML='<tr><td colspan="7">Satış yok</td></tr>'; return; }
-        tbody.innerHTML = sales.map(s => `
-            <tr>
-                <td>${s.id}</td>
-                <td>${escapeHtml(s.product_name)}</td>
-                <td>${s.quantity}</td>
-                <td>${Number(s.selling_price).toFixed(2)} TL</td>
-                <td>${(s.quantity * s.selling_price).toFixed(2)} TL</td>
-                <td>${s.sale_date}</td>
-                <td><button class="cancel-sale-btn btn-warning" data-id="${s.id}">İptal</button></td>
-            </tr>
-        `).join('');
-        document.querySelectorAll('.cancel-sale-btn').forEach(btn => btn.onclick = () => cancelSale(parseInt(btn.dataset.id)));
-    }
-
-    async function loadSales() {
-        const res = await fetch(API_SALES);
-        currentSales = await res.json();
-        filterSales();
-    }
-
-    async function cancelSale(saleId) {
-        if(!confirm('Satış iptal edilecek, stok geri eklenecek. Devam?')) return;
-        const res = await fetch(`${API_SALES}/${saleId}/cancel`, { method: 'POST' });
-        if(res.ok) {
-            await loadProducts();
-            await loadSales();
-            await loadReports();
-            alert('Satış iptal edildi.');
-        } else {
-            alert('İptal başarısız.');
-        }
-    }
-
-    async function loadProducts() {
-        const res = await fetch(API_PRODUCTS);
-        currentProducts = await res.json();
-        renderProductTable();
-        updateBrandFilter();
-        updateInvoiceProductSelects();
-    }
-
-    function renderProductTable() {
-        const brandFilter = document.getElementById('brandFilter').value;
-        let filtered = currentProducts;
-        if (brandFilter !== 'all') filtered = currentProducts.filter(p => p.brand === brandFilter);
-        const tbody = document.getElementById('productList');
-        if(!filtered.length) { tbody.innerHTML='<tr><td colspan="7">Henüz ürün yok</td></tr>'; return; }
-        tbody.innerHTML = filtered.map(p => {
-            const warn = p.stock < 20 ? 'stock-warning' : '';
-            return `
-            <tr>
-                <td>${p.id}</td>
-                <td>${escapeHtml(p.name)}</td>
-                <td>${escapeHtml(p.brand)}</td>
-                <td>${Number(p.purchase_price).toFixed(2)} TL</td>
-                <td>${Number(p.selling_price).toFixed(2)} TL</td>
-                <td class="${warn}">${p.stock}</td>
-                <td class="actions">
-                    <button class="edit-btn" data-id="${p.id}">Düzenle</button>
-                    <button class="delete-btn" data-id="${p.id}">Sil</button>
-                </td>
-            </tr>`;
-        }).join('');
-        document.querySelectorAll('.edit-btn').forEach(btn => btn.onclick = () => openEdit(parseInt(btn.dataset.id)));
-        document.querySelectorAll('.delete-btn').forEach(btn => btn.onclick = () => deleteProduct(parseInt(btn.dataset.id)));
-    }
-
-    function updateBrandFilter() {
-        const brands = [...new Set(currentProducts.map(p => p.brand))];
-        const select = document.getElementById('brandFilter');
-        select.innerHTML = '<option value="all">Tüm Markalar</option>' + brands.map(b => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
-    }
-    document.getElementById('applyBrandFilter').addEventListener('click', () => renderProductTable());
-    document.getElementById('refreshProductsBtn').addEventListener('click', () => loadProducts());
-
-    // Ürün ekleme (kar marjı yok)
-    document.getElementById('productForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const name = document.getElementById('name').value.trim();
-        const brand = document.getElementById('brand').value.trim();
-        const purchase_price = parseFloat(document.getElementById('purchasePrice').value);
-        const selling_price = parseFloat(document.getElementById('sellingPrice').value);
-        const stock = parseInt(document.getElementById('stock').value) || 0;
-        if(!name || !brand || isNaN(purchase_price) || isNaN(selling_price)) return alert('Tüm alanları doldurun');
-        await fetch(API_PRODUCTS, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, brand, purchase_price, selling_price, stock })
-        });
-        document.getElementById('productForm').reset();
-        await loadProducts();
-        await loadReports();
-    };
-
-    async function deleteProduct(id) {
-        if(!confirm('Ürün silinecek. Emin misiniz?')) return;
-        await fetch(`${API_PRODUCTS}/${id}`, { method: 'DELETE' });
-        await loadProducts();
-        await loadReports();
-    }
-
-    async function openEdit(id) {
-        const p = currentProducts.find(p => p.id === id);
-        if(!p) return;
-        document.getElementById('editId').value = p.id;
-        document.getElementById('editName').value = p.name;
-        document.getElementById('editBrand').value = p.brand;
-        document.getElementById('editPurchasePrice').value = p.purchase_price;
-        document.getElementById('editSellingPrice').value = p.selling_price;
-        document.getElementById('editStock').value = p.stock;
-        document.getElementById('editModal').style.display = 'flex';
-    }
-
-    document.getElementById('editForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const id = parseInt(document.getElementById('editId').value);
-        const name = document.getElementById('editName').value.trim();
-        const brand = document.getElementById('editBrand').value.trim();
-        const purchase_price = parseFloat(document.getElementById('editPurchasePrice').value);
-        const selling_price = parseFloat(document.getElementById('editSellingPrice').value);
-        const stock = parseInt(document.getElementById('editStock').value) || 0;
-        await fetch(`${API_PRODUCTS}/${id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, brand, purchase_price, selling_price, stock })
-        });
-        document.getElementById('editModal').style.display = 'none';
-        await loadProducts();
-        await loadReports();
-    };
-
-    document.getElementById('saleForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const productId = document.getElementById('selectedProductId').value;
-        const quantity = parseInt(document.getElementById('quantity').value);
-        const sellingPrice = parseFloat(document.getElementById('salePrice').value);
-        if(!productId || isNaN(quantity) || quantity<=0 || isNaN(sellingPrice)) {
-            alert('Eksik veya hatalı bilgi');
-            return;
-        }
-        const res = await fetch(API_SALES, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ product_id: parseInt(productId), quantity, selling_price: sellingPrice })
-        });
-        const data = await res.json();
-        if(res.ok) {
-            document.getElementById('saleMessage').innerHTML = '<span style="color:green;">✅ Satış başarılı!</span>';
-            document.getElementById('saleForm').reset();
-            document.getElementById('selectedProductId').value = '';
-            document.getElementById('productSearch').value = '';
-            await loadProducts();
-            await loadSales();
-            await loadReports();
-            setTimeout(() => document.getElementById('saleMessage').innerHTML = '', 3000);
-        } else {
-            document.getElementById('saleMessage').innerHTML = `<span style="color:red;">❌ Hata: ${data.error}</span>`;
-        }
-    };
-
-    async function loadReports() {
-        const res = await fetch(API_REPORTS);
-        const reports = await res.json();
-        document.getElementById('dailyReport').innerHTML = `
-            <div class="stat-card">📦 Toplam Satış Adedi: ${reports.daily.total_quantity}</div>
-            <div class="stat-card">💰 Ciro: ${reports.daily.total_revenue.toFixed(2)} TL</div>
-            <div class="stat-card">📈 Kar: ${reports.daily.total_profit.toFixed(2)} TL</div>
-        `;
-        document.getElementById('weeklyReport').innerHTML = `
-            <div class="stat-card">📦 Toplam Satış Adedi: ${reports.weekly.total_quantity}</div>
-            <div class="stat-card">💰 Ciro: ${reports.weekly.total_revenue.toFixed(2)} TL</div>
-            <div class="stat-card">📈 Kar: ${reports.weekly.total_profit.toFixed(2)} TL</div>
-        `;
-    }
-
-    // Fatura işlemleri
-    async function loadInvoices() {
-        const res = await fetch(API_INVOICES);
-        const invoices = await res.json();
-        const tbody = document.getElementById('invoicesList');
-        if(!invoices.length) { tbody.innerHTML='<tr><td colspan="5">Fatura yok</td></tr>'; return; }
-        tbody.innerHTML = invoices.map(inv => `
-            <tr>
-                <td>${inv.invoice_no}</td>
-                <td>${escapeHtml(inv.customer_name)}</td>
-                <td>${inv.invoice_date}</td>
-                <td>${Number(inv.total_amount).toFixed(2)} TL</td>
-                <td><button class="view-invoice-btn" data-id="${inv.id}">Görüntüle</button></td>
-            </tr>
-        `).join('');
-        document.querySelectorAll('.view-invoice-btn').forEach(btn => btn.onclick = () => viewInvoice(parseInt(btn.dataset.id)));
-    }
-
-    async function loadProductSelects() {
-        const res = await fetch(API_PRODUCTS);
-        const products = await res.json();
-        const selects = document.querySelectorAll('.invoice-product');
-        selects.forEach(select => {
-            const currentVal = select.value;
-            select.innerHTML = '<option value="">Ürün Seç</option>' + products.map(p => `<option value="${p.id}" data-price="${p.selling_price}" data-name="${p.name}">${p.brand} - ${p.name} (${p.selling_price} TL)</option>`).join('');
-            if (currentVal) select.value = currentVal;
-        });
-    }
-
-    function updateInvoiceProductSelects() {
-        loadProductSelects();
-    }
-
-    function calculateInvoiceTotal() {
-        let total = 0;
-        document.querySelectorAll('.invoice-item').forEach(item => {
-            const qty = parseFloat(item.querySelector('.invoice-quantity').value) || 0;
-            const price = parseFloat(item.querySelector('.invoice-price').value) || 0;
-            total += qty * price;
-        });
-        document.getElementById('invoiceTotal').innerText = total.toFixed(2);
-    }
-
-    document.getElementById('addItemBtn').addEventListener('click', () => {
-        const container = document.getElementById('invoiceItems');
-        const newItem = document.createElement('div');
-        newItem.className = 'invoice-item';
-        newItem.style.display = 'flex';
-        newItem.style.gap = '8px';
-        newItem.style.marginBottom = '8px';
-        newItem.innerHTML = `
-            <select class="invoice-product" style="flex:2;" required>
-                <option value="">Ürün Seç</option>
-            </select>
-            <input type="number" class="invoice-quantity" placeholder="Adet" style="flex:1;" required>
-            <input type="number" class="invoice-price" placeholder="Fiyat" step="0.01" style="flex:1;" required>
-            <button type="button" class="remove-item-btn" style="background:#ef4444;">Sil</button>
-        `;
-        container.appendChild(newItem);
-        loadProductSelects();
-        newItem.querySelector('.invoice-product').addEventListener('change', (e) => {
-            const opt = e.target.options[e.target.selectedIndex];
-            if (opt && opt.dataset.price) {
-                newItem.querySelector('.invoice-price').value = opt.dataset.price;
-                calculateInvoiceTotal();
-            }
-        });
-        newItem.querySelector('.invoice-quantity').addEventListener('input', calculateInvoiceTotal);
-        newItem.querySelector('.invoice-price').addEventListener('input', calculateInvoiceTotal);
-        newItem.querySelector('.remove-item-btn').addEventListener('click', () => {
-            newItem.remove();
-            calculateInvoiceTotal();
-        });
-        calculateInvoiceTotal();
-    });
-
-    document.getElementById('invoiceForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const customerName = document.getElementById('customerName').value.trim();
-        const invoiceDate = document.getElementById('invoiceDate').value;
-        if (!customerName || !invoiceDate) return alert('Müşteri adı ve tarih girin');
-        const items = [];
-        let total = 0;
-        document.querySelectorAll('.invoice-item').forEach(item => {
-            const productSelect = item.querySelector('.invoice-product');
-            const productId = productSelect.value;
-            const productName = productSelect.options[productSelect.selectedIndex]?.text.split(' - ')[1] || '';
-            const quantity = parseFloat(item.querySelector('.invoice-quantity').value) || 0;
-            const unitPrice = parseFloat(item.querySelector('.invoice-price').value) || 0;
-            if (productId && quantity > 0 && unitPrice > 0) {
-                items.push({ product_id: parseInt(productId), product_name: productName, quantity, unit_price: unitPrice, total: quantity * unitPrice });
-                total += quantity * unitPrice;
-            }
-        });
-        if (items.length === 0) return alert('En az bir ürün ekleyin');
-        const res = await fetch(API_INVOICES, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ customer_name: customerName, invoice_date: invoiceDate, items, total_amount: total })
-        });
-        if (res.ok) {
-            alert('Fatura kesildi');
-            document.getElementById('invoiceForm').reset();
-            document.getElementById('invoiceItems').innerHTML = `<div class="invoice-item" style="display:flex; gap:8px; margin-bottom:8px;">
-                <select class="invoice-product" style="flex:2;" required><option value="">Ürün Seç</option></select>
-                <input type="number" class="invoice-quantity" placeholder="Adet" style="flex:1;" required>
-                <input type="number" class="invoice-price" placeholder="Fiyat" step="0.01" style="flex:1;" required>
-                <button type="button" class="remove-item-btn" style="background:#ef4444;">Sil</button>
-            </div>`;
-            calculateInvoiceTotal();
-            loadInvoices();
-        } else {
-            alert('Fatura kesilemedi');
-        }
-    });
-
-    async function viewInvoice(id) {
-        const res = await fetch(`${API_INVOICES}/${id}`);
-        const inv = await res.json();
-        let itemsHtml = '<ul>';
-        inv.items.forEach(item => {
-            itemsHtml += `<li>${item.product_name} - ${item.quantity} adet x ${item.unit_price} TL = ${item.total} TL</li>`;
-        });
-        itemsHtml += '</ul>';
-        alert(`Fatura No: ${inv.invoice_no}\nMüşteri: ${inv.customer_name}\nTarih: ${inv.invoice_date}\nToplam: ${inv.total_amount} TL\nÜrünler:\n${itemsHtml}`);
-    }
-
-    document.getElementById('refreshInvoicesBtn').addEventListener('click', loadInvoices);
-    document.getElementById('refreshReportsBtn').addEventListener('click', loadReports);
-    document.getElementById('exportExcelBtn').addEventListener('click', () => { window.location.href = '/export/excel'; });
-
     function escapeHtml(str) { return str.replace(/[&<>]/g, function(m){if(m==='&') return '&amp;'; if(m==='<') return '&lt;'; if(m==='>') return '&gt;'; return m;}); }
 
     document.querySelector('.close').onclick = () => document.getElementById('editModal').style.display = 'none';
     window.onclick = (e) => { if(e.target === document.getElementById('editModal')) document.getElementById('editModal').style.display = 'none'; };
+    document.getElementById('refreshProductsBtn').onclick = () => { loadProducts(); loadReports(); };
+    document.getElementById('refreshReportsBtn').onclick = loadReports;
+    document.getElementById('refreshInvoicesBtn').onclick = loadInvoices;
 
+    // İlk yüklemeler
     loadProducts();
     loadSales();
-    loadReports();
     loadInvoices();
+    loadReports();
 </script>
 </body>
 </html>
 '''
 
-# API: Ürünler (marka eklendi)
+# API: Ürünler (marka, giriş fiyatı ve marj yok)
 @app.route('/api/products', methods=['GET'])
 @login_required
 def get_products():
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    c.execute('SELECT id, name, brand, purchase_price, selling_price, stock FROM products ORDER BY id DESC')
+    c.execute('SELECT id, name, brand, selling_price, stock FROM products ORDER BY id DESC')
     rows = c.fetchall()
     conn.close()
-    return jsonify([{'id': r[0], 'name': r[1], 'brand': r[2], 'purchase_price': r[3], 'selling_price': r[4], 'stock': r[5]} for r in rows])
+    return jsonify([{'id': r[0], 'name': r[1], 'brand': r[2], 'selling_price': r[3], 'stock': r[4]} for r in rows])
 
 @app.route('/api/products', methods=['POST'])
 @login_required
@@ -820,8 +893,8 @@ def add_product():
     data = request.json
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    c.execute('INSERT INTO products (name, brand, purchase_price, selling_price, stock) VALUES (?,?,?,?,?)',
-              (data['name'], data['brand'], data['purchase_price'], data['selling_price'], data.get('stock', 0)))
+    c.execute('INSERT INTO products (name, brand, selling_price, stock) VALUES (?,?,?,?)',
+              (data['name'], data['brand'], data['selling_price'], data.get('stock', 0)))
     conn.commit()
     conn.close()
     return jsonify({'status': 'ok'})
@@ -832,8 +905,8 @@ def update_product(id):
     data = request.json
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    c.execute('UPDATE products SET name=?, brand=?, purchase_price=?, selling_price=?, stock=? WHERE id=?',
-              (data['name'], data['brand'], data['purchase_price'], data['selling_price'], data['stock'], id))
+    c.execute('UPDATE products SET name=?, brand=?, selling_price=?, stock=? WHERE id=?',
+              (data['name'], data['brand'], data['selling_price'], data['stock'], id))
     conn.commit()
     conn.close()
     return jsonify({'status': 'ok'})
@@ -848,7 +921,7 @@ def delete_product(id):
     conn.close()
     return jsonify({'status': 'ok'})
 
-# Satış API (kar marjı yok, sadece fiyat)
+# Satış API
 @app.route('/api/sales', methods=['GET'])
 @login_required
 def get_sales():
@@ -885,6 +958,7 @@ def add_sale():
     if current_stock < quantity:
         conn.close()
         return jsonify({'error': f'Yetersiz stok (Mevcut: {current_stock})'}), 400
+
     new_stock = current_stock - quantity
     c.execute('UPDATE products SET stock=? WHERE id=?', (new_stock, product_id))
     c.execute('INSERT INTO sales (product_id, quantity, selling_price, sale_date, canceled) VALUES (?,?,?,?,0)',
@@ -902,7 +976,7 @@ def cancel_sale(sale_id):
     sale = c.fetchone()
     if not sale:
         conn.close()
-        return jsonify({'error': 'Satış bulunamadı'}), 404
+        return jsonify({'error': 'Satış bulunamadı veya iptal edilmiş'}), 404
     product_id, quantity = sale
     c.execute('UPDATE products SET stock = stock + ? WHERE id=?', (quantity, product_id))
     c.execute('UPDATE sales SET canceled=1 WHERE id=?', (sale_id,))
@@ -910,7 +984,7 @@ def cancel_sale(sale_id):
     conn.close()
     return jsonify({'status': 'ok'})
 
-# Raporlar (kar hesaplama için purchase_price kullanılır)
+# Raporlar (kar olmadan sadece ciro)
 @app.route('/api/reports', methods=['GET'])
 @login_required
 def get_reports():
@@ -920,57 +994,24 @@ def get_reports():
     week_ago = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
 
     c.execute('''
-        SELECT COALESCE(SUM(quantity),0), COALESCE(SUM(quantity * selling_price),0), COALESCE(SUM(quantity * (selling_price - p.purchase_price)),0)
+        SELECT COALESCE(SUM(quantity),0), COALESCE(SUM(quantity * selling_price),0)
         FROM sales
-        JOIN products p ON sales.product_id = p.id
         WHERE DATE(sale_date) = ? AND canceled = 0
     ''', (today,))
     daily = c.fetchone()
 
     c.execute('''
-        SELECT COALESCE(SUM(quantity),0), COALESCE(SUM(quantity * selling_price),0), COALESCE(SUM(quantity * (selling_price - p.purchase_price)),0)
+        SELECT COALESCE(SUM(quantity),0), COALESCE(SUM(quantity * selling_price),0)
         FROM sales
-        JOIN products p ON sales.product_id = p.id
         WHERE DATE(sale_date) >= ? AND canceled = 0
     ''', (week_ago,))
     weekly = c.fetchone()
     conn.close()
-    return jsonify({
-        'daily': {'total_quantity': daily[0], 'total_revenue': daily[1], 'total_profit': daily[2]},
-        'weekly': {'total_quantity': weekly[0], 'total_revenue': weekly[1], 'total_profit': weekly[2]}
-    })
 
-# Excel export (ürün ve satış)
-@app.route('/export/excel', methods=['GET'])
-@login_required
-def export_excel():
-    conn = sqlite3.connect('depo.db')
-    c = conn.cursor()
-    c.execute('SELECT id, name, brand, purchase_price, selling_price, stock FROM products ORDER BY id')
-    products = c.fetchall()
-    c.execute('''
-        SELECT sales.id, products.name, sales.quantity, sales.selling_price, sales.sale_date
-        FROM sales
-        JOIN products ON sales.product_id = products.id
-        WHERE sales.canceled = 0
-        ORDER BY sales.id DESC
-    ''')
-    sales = c.fetchall()
-    conn.close()
-    wb = Workbook()
-    ws_products = wb.active
-    ws_products.title = "Ürünler"
-    ws_products.append(['ID', 'Ürün Adı', 'Marka', 'Giriş Fiyatı', 'Satış Fiyatı', 'Stok'])
-    for p in products:
-        ws_products.append(list(p))
-    ws_sales = wb.create_sheet("Satışlar")
-    ws_sales.append(['Satış ID', 'Ürün Adı', 'Adet', 'Satış Fiyatı', 'Tarih'])
-    for s in sales:
-        ws_sales.append(list(s))
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
-    return send_file(output, download_name='depo_satislar.xlsx', as_attachment=True, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return jsonify({
+        'daily': {'total_quantity': daily[0], 'total_revenue': daily[1]},
+        'weekly': {'total_quantity': weekly[0], 'total_revenue': weekly[1]}
+    })
 
 # Fatura API'leri
 @app.route('/api/invoices', methods=['GET'])
@@ -978,30 +1019,32 @@ def export_excel():
 def get_invoices():
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    c.execute('SELECT id, invoice_no, customer_name, invoice_date, total_amount FROM invoices ORDER BY id DESC')
+    c.execute('SELECT id, invoice_no, tc_no, date, city, district, payment_type, bank_name, total_amount FROM invoices ORDER BY id DESC')
     rows = c.fetchall()
     conn.close()
-    return jsonify([{'id': r[0], 'invoice_no': r[1], 'customer_name': r[2], 'invoice_date': r[3], 'total_amount': r[4]} for r in rows])
+    return jsonify([{'id': r[0], 'invoice_no': r[1], 'tc_no': r[2], 'date': r[3], 'city': r[4], 'district': r[5], 'payment_type': r[6], 'bank_name': r[7], 'total_amount': r[8]} for r in rows])
 
 @app.route('/api/invoices/<int:invoice_id>', methods=['GET'])
 @login_required
 def get_invoice_detail(invoice_id):
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    c.execute('SELECT invoice_no, customer_name, invoice_date, total_amount FROM invoices WHERE id=?', (invoice_id,))
+    c.execute('SELECT * FROM invoices WHERE id=?', (invoice_id,))
     inv = c.fetchone()
     if not inv:
         conn.close()
-        return jsonify({'error': 'Fatura bulunamadı'}), 404
-    c.execute('SELECT product_name, quantity, unit_price, total FROM invoice_items WHERE invoice_id=?', (invoice_id,))
+        return jsonify({'error': 'Bulunamadı'}), 404
+    c.execute('''
+        SELECT ii.*, p.name as product_name, p.brand
+        FROM invoice_items ii
+        JOIN products p ON ii.product_id = p.id
+        WHERE ii.invoice_id = ?
+    ''', (invoice_id,))
     items = c.fetchall()
     conn.close()
     return jsonify({
-        'invoice_no': inv[0],
-        'customer_name': inv[1],
-        'invoice_date': inv[2],
-        'total_amount': inv[3],
-        'items': [{'product_name': i[0], 'quantity': i[1], 'unit_price': i[2], 'total': i[3]} for i in items]
+        'invoice': {'id': inv[0], 'invoice_no': inv[1], 'tc_no': inv[2], 'date': inv[3], 'city': inv[4], 'district': inv[5], 'payment_type': inv[6], 'bank_name': inv[7], 'total_amount': inv[8]},
+        'items': [{'product_name': i[5], 'brand': i[6], 'quantity': i[3], 'unit_price': i[4], 'total_price': i[5]} for i in items]  # düzeltilecek
     })
 
 @app.route('/api/invoices', methods=['POST'])
@@ -1010,20 +1053,59 @@ def create_invoice():
     data = request.json
     conn = sqlite3.connect('depo.db')
     c = conn.cursor()
-    # Yeni fatura numarası oluştur (basit: INV-YYYYMMDD-XXXX)
-    today = datetime.now().strftime('%Y%m%d')
-    c.execute("SELECT COUNT(*) FROM invoices WHERE invoice_no LIKE ?", (f'INV-{today}-%',))
-    count = c.fetchone()[0] + 1
-    invoice_no = f'INV-{today}-{count:04d}'
-    c.execute('INSERT INTO invoices (invoice_no, customer_name, invoice_date, total_amount) VALUES (?,?,?,?)',
-              (invoice_no, data['customer_name'], data['invoice_date'], data['total_amount']))
-    invoice_id = c.lastrowid
-    for item in data['items']:
-        c.execute('INSERT INTO invoice_items (invoice_id, product_name, quantity, unit_price, total) VALUES (?,?,?,?,?)',
-                  (invoice_id, item['product_name'], item['quantity'], item['unit_price'], item['total']))
-    conn.commit()
+    try:
+        # Faturayı ekle
+        c.execute('''INSERT INTO invoices (invoice_no, tc_no, date, city, district, payment_type, bank_name, total_amount, created_at)
+                     VALUES (?,?,?,?,?,?,?,?,?)''',
+                  (data['invoice_no'], data['tc_no'], data['date'], data['city'], data['district'],
+                   data['payment_type'], data['bank_name'], data['total_amount'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+        invoice_id = c.lastrowid
+        # Kalemleri ekle ve stok düş
+        for item in data['items']:
+            c.execute('INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, total_price) VALUES (?,?,?,?,?)',
+                      (invoice_id, item['product_id'], item['quantity'], item['unit_price'], item['total']))
+            # Stok düş
+            c.execute('UPDATE products SET stock = stock - ? WHERE id=?', (item['quantity'], item['product_id']))
+        conn.commit()
+        conn.close()
+        return jsonify({'status': 'ok', 'invoice_id': invoice_id})
+    except Exception as e:
+        conn.rollback()
+        conn.close()
+        return jsonify({'error': str(e)}), 500
+
+# Excel export (faturalar)
+@app.route('/export/invoices/excel', methods=['GET'])
+@login_required
+def export_invoices_excel():
+    conn = sqlite3.connect('depo.db')
+    c = conn.cursor()
+    c.execute('SELECT id, invoice_no, tc_no, date, city, district, payment_type, bank_name, total_amount FROM invoices ORDER BY id DESC')
+    invoices = c.fetchall()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Faturalar"
+    ws.append(['Fatura ID', 'Fatura No', 'TC Kimlik No', 'Tarih', 'İl', 'İlçe', 'Ödeme Şekli', 'Banka Adı', 'Toplam Tutar'])
+    for inv in invoices:
+        ws.append(list(inv))
+    # Ayrıca fatura kalemlerini ayrı sayfaya ekleyelim
+    c.execute('''
+        SELECT i.invoice_no, p.name, p.brand, ii.quantity, ii.unit_price, ii.total_price
+        FROM invoice_items ii
+        JOIN invoices i ON ii.invoice_id = i.id
+        JOIN products p ON ii.product_id = p.id
+        ORDER BY i.id DESC
+    ''')
+    items = c.fetchall()
+    ws_items = wb.create_sheet("Fatura Kalemleri")
+    ws_items.append(['Fatura No', 'Ürün Adı', 'Marka', 'Adet', 'Birim Fiyat', 'Toplam'])
+    for it in items:
+        ws_items.append(list(it))
     conn.close()
-    return jsonify({'status': 'ok', 'invoice_no': invoice_no})
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return send_file(output, download_name='faturalar.xlsx', as_attachment=True, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
