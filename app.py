@@ -1,5 +1,6 @@
 import os
-import sqlite3
+import psycopg2
+from psycopg2.extras import RealDictCursor
 from flask import Flask, request, jsonify, render_template_string, send_file, session, redirect, url_for
 from datetime import datetime, timedelta
 from functools import wraps
@@ -11,6 +12,14 @@ app.secret_key = os.environ.get('SECRET_KEY', 'gizli-anahtar-degistir')
 
 ADMIN_PASSWORD = '1515'
 
+# Neon PostgreSQL bağlantı URL'si (ortam değişkeninden al)
+DATABASE_URL = os.environ.get('DATABASE_URL')
+if not DATABASE_URL:
+    raise Exception("DATABASE_URL ortam değişkeni ayarlanmamış! Lütfen Neon bağlantı adresinizi DATABASE_URL olarak ekleyin.")
+
+def get_db_connection():
+    return psycopg2.connect(DATABASE_URL)
+
 def login_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
@@ -20,48 +29,56 @@ def login_required(f):
     return decorated_function
 
 def init_db():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS products (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        brand TEXT NOT NULL,
-        selling_price REAL NOT NULL,
-        stock INTEGER DEFAULT 0
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS sales (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        product_id INTEGER NOT NULL,
-        quantity INTEGER NOT NULL,
-        selling_price REAL NOT NULL,
-        sale_date TEXT NOT NULL,
-        canceled INTEGER DEFAULT 0
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS invoices (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        invoice_no TEXT NOT NULL UNIQUE,
-        full_name TEXT NOT NULL,
-        tc_no TEXT NOT NULL,
-        tax_no TEXT,
-        date TEXT NOT NULL,
-        city TEXT NOT NULL,
-        district TEXT NOT NULL,
-        payment_type TEXT NOT NULL,
-        bank_name TEXT,
-        total_amount REAL NOT NULL,
-        created_at TEXT NOT NULL
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS invoice_items (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        invoice_id INTEGER NOT NULL,
-        product_id INTEGER NOT NULL,
-        quantity INTEGER NOT NULL,
-        unit_price REAL NOT NULL,
-        total_price REAL NOT NULL
-    )''')
-    # Eski veritabanında full_name yoksa sütun ekle (güvenlik için)
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS products (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            brand TEXT NOT NULL,
+            selling_price REAL NOT NULL,
+            stock INTEGER DEFAULT 0
+        )
+    ''')
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS sales (
+            id SERIAL PRIMARY KEY,
+            product_id INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            selling_price REAL NOT NULL,
+            sale_date TEXT NOT NULL,
+            canceled INTEGER DEFAULT 0
+        )
+    ''')
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS invoices (
+            id SERIAL PRIMARY KEY,
+            invoice_no TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            tc_no TEXT NOT NULL,
+            tax_no TEXT,
+            date TEXT NOT NULL,
+            city TEXT NOT NULL,
+            district TEXT NOT NULL,
+            payment_type TEXT NOT NULL,
+            bank_name TEXT,
+            total_amount REAL NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    ''')
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS invoice_items (
+            id SERIAL PRIMARY KEY,
+            invoice_id INTEGER NOT NULL,
+            product_id INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            unit_price REAL NOT NULL,
+            total_price REAL NOT NULL
+        )
+    ''')
+    # Eski tablolarda full_name yoksa ekle (güvenlik)
     try:
-        c.execute('ALTER TABLE invoices ADD COLUMN full_name TEXT')
+        c.execute("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS full_name TEXT")
     except:
         pass
     conn.commit()
@@ -69,6 +86,7 @@ def init_db():
 
 init_db()
 
+# -------------------- LOGIN SAYFASI --------------------
 LOGIN_HTML = '''
 <!DOCTYPE html>
 <html>
@@ -112,6 +130,7 @@ def logout():
     session.pop('logged_in', None)
     return redirect(url_for('login'))
 
+# -------------------- ANA SAYFA HTML (tüm arayüz) --------------------
 @app.route('/')
 @login_required
 def index():
@@ -369,7 +388,7 @@ MAIN_HTML = '''
                     <thead>
                         <tr><th>ID</th><th>Fatura No</th><th>Ad Soyad</th><th>TC No</th><th>Vergi No</th><th>Tarih</th><th>İl/İlçe</th><th>Ödeme (Banka)</th><th>Toplam</th><th>Ürünler (Adet)</th><th>İşlem</th></tr>
                     </thead>
-                    <tbody id="invoicesList"><tr><td colspan="11">Yükleniyor...</td>?</tbody>
+                    <tbody id="invoicesList"><tr><td colspan="11">Yükleniyor...</td></tr></tbody>
                 </table>
             </div>
         </div>
@@ -884,11 +903,11 @@ MAIN_HTML = '''
 </html>
 '''
 
-# API: Ürünler
+# -------------------- API ROUTES (PostgreSQL) --------------------
 @app.route('/api/products', methods=['GET'])
 @login_required
 def get_products():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     c.execute('SELECT id, name, brand, selling_price, stock FROM products ORDER BY id DESC')
     rows = c.fetchall()
@@ -899,9 +918,9 @@ def get_products():
 @login_required
 def add_product():
     data = request.json
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('INSERT INTO products (name, brand, selling_price, stock) VALUES (?,?,?,?)',
+    c.execute('INSERT INTO products (name, brand, selling_price, stock) VALUES (%s, %s, %s, %s)',
               (data['name'], data['brand'], data['selling_price'], data.get('stock', 0)))
     conn.commit()
     conn.close()
@@ -911,9 +930,9 @@ def add_product():
 @login_required
 def update_product(id):
     data = request.json
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('UPDATE products SET name=?, brand=?, selling_price=?, stock=? WHERE id=?',
+    c.execute('UPDATE products SET name=%s, brand=%s, selling_price=%s, stock=%s WHERE id=%s',
               (data['name'], data['brand'], data['selling_price'], data['stock'], id))
     conn.commit()
     conn.close()
@@ -922,18 +941,17 @@ def update_product(id):
 @app.route('/api/products/<int:id>', methods=['DELETE'])
 @login_required
 def delete_product(id):
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('DELETE FROM products WHERE id=?', (id,))
+    c.execute('DELETE FROM products WHERE id=%s', (id,))
     conn.commit()
     conn.close()
     return jsonify({'status': 'ok'})
 
-# Satış API
 @app.route('/api/sales', methods=['GET'])
 @login_required
 def get_sales():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     c.execute('''
         SELECT sales.id, sales.product_id, products.name, sales.quantity, sales.selling_price, sales.sale_date
@@ -954,10 +972,9 @@ def add_sale():
     quantity = data['quantity']
     selling_price = data['selling_price']
     sale_date = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('SELECT stock FROM products WHERE id=?', (product_id,))
+    c.execute('SELECT stock FROM products WHERE id=%s', (product_id,))
     row = c.fetchone()
     if not row:
         conn.close()
@@ -966,10 +983,9 @@ def add_sale():
     if current_stock < quantity:
         conn.close()
         return jsonify({'error': f'Yetersiz stok (Mevcut: {current_stock})'}), 400
-
     new_stock = current_stock - quantity
-    c.execute('UPDATE products SET stock=? WHERE id=?', (new_stock, product_id))
-    c.execute('INSERT INTO sales (product_id, quantity, selling_price, sale_date, canceled) VALUES (?,?,?,?,0)',
+    c.execute('UPDATE products SET stock=%s WHERE id=%s', (new_stock, product_id))
+    c.execute('INSERT INTO sales (product_id, quantity, selling_price, sale_date, canceled) VALUES (%s,%s,%s,%s,0)',
               (product_id, quantity, selling_price, sale_date))
     conn.commit()
     conn.close()
@@ -978,40 +994,37 @@ def add_sale():
 @app.route('/api/sales/<int:sale_id>/cancel', methods=['POST'])
 @login_required
 def cancel_sale(sale_id):
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('SELECT product_id, quantity FROM sales WHERE id=? AND canceled=0', (sale_id,))
+    c.execute('SELECT product_id, quantity FROM sales WHERE id=%s AND canceled=0', (sale_id,))
     sale = c.fetchone()
     if not sale:
         conn.close()
         return jsonify({'error': 'Satış bulunamadı veya iptal edilmiş'}), 404
     product_id, quantity = sale
-    c.execute('UPDATE products SET stock = stock + ? WHERE id=?', (quantity, product_id))
-    c.execute('UPDATE sales SET canceled=1 WHERE id=?', (sale_id,))
+    c.execute('UPDATE products SET stock = stock + %s WHERE id=%s', (quantity, product_id))
+    c.execute('UPDATE sales SET canceled=1 WHERE id=%s', (sale_id,))
     conn.commit()
     conn.close()
     return jsonify({'status': 'ok'})
 
-# Raporlar
 @app.route('/api/reports', methods=['GET'])
 @login_required
 def get_reports():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     today = datetime.now().strftime('%Y-%m-%d')
     week_ago = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
-
     c.execute('''
         SELECT COALESCE(SUM(quantity),0), COALESCE(SUM(quantity * selling_price),0)
         FROM sales
-        WHERE DATE(sale_date) = ? AND canceled = 0
+        WHERE DATE(sale_date) = %s AND canceled = 0
     ''', (today,))
     daily = c.fetchone()
-
     c.execute('''
         SELECT COALESCE(SUM(quantity),0), COALESCE(SUM(quantity * selling_price),0)
         FROM sales
-        WHERE DATE(sale_date) >= ? AND canceled = 0
+        WHERE DATE(sale_date) >= %s AND canceled = 0
     ''', (week_ago,))
     weekly = c.fetchone()
     conn.close()
@@ -1020,17 +1033,16 @@ def get_reports():
         'weekly': {'total_quantity': weekly[0], 'total_revenue': weekly[1]}
     })
 
-# Fatura API
 @app.route('/api/invoices', methods=['GET'])
 @login_required
 def get_invoices():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     c.execute('SELECT id, invoice_no, full_name, tc_no, tax_no, date, city, district, payment_type, bank_name, total_amount FROM invoices ORDER BY id DESC')
     rows = c.fetchall()
     invoices = []
     for r in rows:
-        c.execute('SELECT p.name, ii.quantity FROM invoice_items ii JOIN products p ON ii.product_id = p.id WHERE ii.invoice_id = ?', (r[0],))
+        c.execute('SELECT p.name, ii.quantity FROM invoice_items ii JOIN products p ON ii.product_id = p.id WHERE ii.invoice_id = %s', (r[0],))
         items = c.fetchall()
         invoices.append({
             'id': r[0], 'invoice_no': r[1], 'full_name': r[2], 'tc_no': r[3], 'tax_no': r[4], 'date': r[5],
@@ -1043,9 +1055,9 @@ def get_invoices():
 @app.route('/api/invoices/<int:invoice_id>', methods=['GET'])
 @login_required
 def get_invoice_detail(invoice_id):
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    c.execute('SELECT * FROM invoices WHERE id=?', (invoice_id,))
+    c.execute('SELECT * FROM invoices WHERE id=%s', (invoice_id,))
     inv = c.fetchone()
     if not inv:
         conn.close()
@@ -1054,7 +1066,7 @@ def get_invoice_detail(invoice_id):
         SELECT ii.*, p.name as product_name, p.brand
         FROM invoice_items ii
         JOIN products p ON ii.product_id = p.id
-        WHERE ii.invoice_id = ?
+        WHERE ii.invoice_id = %s
     ''', (invoice_id,))
     items = c.fetchall()
     conn.close()
@@ -1067,16 +1079,18 @@ def get_invoice_detail(invoice_id):
 @login_required
 def create_invoice():
     data = request.json
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     try:
-        c.execute('''INSERT INTO invoices (invoice_no, full_name, tc_no, tax_no, date, city, district, payment_type, bank_name, total_amount, created_at)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
-                  (data['invoice_no'], data['full_name'], data['tc_no'], data.get('tax_no'), data['date'], data['city'], data['district'],
-                   data['payment_type'], data['bank_name'], data['total_amount'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
-        invoice_id = c.lastrowid
+        c.execute('''
+            INSERT INTO invoices (invoice_no, full_name, tc_no, tax_no, date, city, district, payment_type, bank_name, total_amount, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+        ''', (data['invoice_no'], data['full_name'], data['tc_no'], data.get('tax_no'), data['date'], data['city'], data['district'],
+              data['payment_type'], data['bank_name'], data['total_amount'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+        invoice_id = c.fetchone()[0]
         for item in data['items']:
-            c.execute('INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, total_price) VALUES (?,?,?,?,?)',
+            c.execute('INSERT INTO invoice_items (invoice_id, product_id, quantity, unit_price, total_price) VALUES (%s,%s,%s,%s,%s)',
                       (invoice_id, item['product_id'], item['quantity'], item['unit_price'], item['total']))
         conn.commit()
         conn.close()
@@ -1089,11 +1103,11 @@ def create_invoice():
 @app.route('/api/invoices/<int:invoice_id>', methods=['DELETE'])
 @login_required
 def delete_invoice(invoice_id):
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     try:
-        c.execute('DELETE FROM invoice_items WHERE invoice_id=?', (invoice_id,))
-        c.execute('DELETE FROM invoices WHERE id=?', (invoice_id,))
+        c.execute('DELETE FROM invoice_items WHERE invoice_id=%s', (invoice_id,))
+        c.execute('DELETE FROM invoices WHERE id=%s', (invoice_id,))
         conn.commit()
         conn.close()
         return jsonify({'status': 'ok'})
@@ -1102,13 +1116,11 @@ def delete_invoice(invoice_id):
         conn.close()
         return jsonify({'error': str(e)}), 500
 
-# Excel export: Satışlar (artık stok durumu sayfası da var)
 @app.route('/export/sales/excel', methods=['GET'])
 @login_required
 def export_sales_excel():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
-    # Satışlar
     c.execute('''
         SELECT sales.id, products.name, sales.quantity, sales.selling_price, (sales.quantity * sales.selling_price), sales.sale_date
         FROM sales
@@ -1117,33 +1129,28 @@ def export_sales_excel():
         ORDER BY sales.id DESC
     ''')
     sales = c.fetchall()
-    # Stok durumu
     c.execute('SELECT name, brand, stock, selling_price FROM products ORDER BY name')
     stocks = c.fetchall()
     conn.close()
-
     wb = Workbook()
     ws_sales = wb.active
     ws_sales.title = "Satışlar"
     ws_sales.append(['Satış ID', 'Ürün Adı', 'Adet', 'Birim Fiyat (TL)', 'Toplam Fiyat (TL)', 'Tarih'])
     for s in sales:
         ws_sales.append(list(s))
-
     ws_stock = wb.create_sheet("Stok Durumu")
     ws_stock.append(['Ürün Adı', 'Marka', 'Stok', 'Satış Fiyatı (TL)'])
     for st in stocks:
         ws_stock.append(list(st))
-
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
     return send_file(output, download_name='satis_ve_stok.xlsx', as_attachment=True, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
-# Excel export: Faturalar (tek sayfada tüm kalemler)
 @app.route('/export/invoices/excel', methods=['GET'])
 @login_required
 def export_invoices_excel():
-    conn = sqlite3.connect('depo.db')
+    conn = get_db_connection()
     c = conn.cursor()
     c.execute('''
         SELECT i.invoice_no, i.full_name, i.tc_no, i.tax_no, i.date, i.city, i.district, i.payment_type, i.bank_name,
