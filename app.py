@@ -91,7 +91,7 @@ LOGIN_HTML = '''
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Giriş - Depo Yönetim</title>
+    <title>Giriş - Depo</title>
     <style>
         body { background: #f1f5f9; display: flex; justify-content: center; align-items: center; height: 100vh; font-family: system-ui; }
         .login-card { background: white; padding: 40px; border-radius: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 300px; }
@@ -142,7 +142,7 @@ MAIN_HTML = '''
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Depo & Satış & Fatura Yönetimi</title>
+    <title>Depo</title>
     <style>
         * { box-sizing: border-box; font-family: system-ui, sans-serif; }
         body { background: #f1f5f9; margin: 0; padding: 20px; }
@@ -196,7 +196,7 @@ MAIN_HTML = '''
 
     <div class="tabs">
         <button class="tab-btn active" data-tab="sales">💰 Satış İşlemleri</button>
-        <button class="tab-btn" data-tab="depot">📋 Depo Yönetimi</button>
+        <button class="tab-btn" data-tab="depot">📋 Depo</button>
         <button class="tab-btn" data-tab="invoices">🧾 Faturalar</button>
         <button class="tab-btn" data-tab="reports">📊 Raporlar</button>
     </div>
